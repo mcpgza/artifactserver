@@ -1,7 +1,9 @@
 @page "/admin/templates/{Id:guid}"
 @attribute [Authorize(Policy = AuthConstants.AdminPolicy)]
 @rendermode InteractiveServer
+@implements IDisposable
 @inject ScopedRunner Runner
+@inject LiveUpdates Live
 @inject NavigationManager Nav
 @inject IJSRuntime JS
 
@@ -10,6 +12,10 @@
 @if (_notFound)
 {
     <h1>Template not found</h1>
+    @if (_deletedElsewhere)
+    {
+        <p class="muted">It was deleted elsewhere (by another admin, the API or an MCP client).</p>
+    }
 }
 else if (_t is null)
 {
@@ -103,6 +109,13 @@ else
             <div class="two-col">
                 <div class="card">
                     <p class="muted">Saving a change to the HTML or the parameters creates version @(_t.LatestVersion + 1). Existing forms stay on their version until they are upgraded.</p>
+                    @if (_newStale)
+                    {
+                        <p class="notice-inline">
+                            Version @_t.LatestVersion was saved elsewhere while you were editing; your draft is based on an older version.
+                            <button class="link" @onclick="ResetNewVersion">Discard my draft</button>
+                        </p>
+                    }
 
                     <label for="new-file">Upload an HTML file</label>
                     <InputFile id="new-file" accept=".html,.htm,text/html" OnChange="LoadNewFileAsync" />
@@ -248,6 +261,11 @@ else
     private List<string> _formsErrors = [];
     private bool _upgrading;
 
+    // Live updates
+    private IDisposable? _live;
+    private bool _deletedElsewhere;
+    private bool _newStale;
+
     private string Key => Id.ToString();
 
     protected override async Task OnParametersSetAsync()
@@ -274,7 +292,50 @@ else
         _newRows = _t.Parameters.Select(ParameterRow.From).ToList();
         _newNote = null;
         _newErrors = [];
+        _newStale = false;
     }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // This template, and form changes (instances are created, upgraded, detached and deleted as forms).
+        if (firstRender)
+            _live = Live.Subscribe(e => (e.IsTemplateEvent && e.Id == Id) || e.Kind is ChangeKind.FormUpdated or ChangeKind.FormDeleted,
+                InvokeAsync, RefreshAsync);
+    }
+
+    /// <summary>Applies changes made elsewhere; the draft of a new version and the create-form inputs stay.</summary>
+    private async Task RefreshAsync(IReadOnlyList<ChangeEvent> batch)
+    {
+        if (_t is null || _notFound) return;
+        if (batch.Any(e => e.Kind == ChangeKind.TemplateDeleted && e.Id == Id))
+        {
+            _notFound = _deletedElsewhere = true;
+            StateHasChanged();
+            return;
+        }
+        var previous = _t;
+        try
+        {
+            await LoadAsync();
+        }
+        catch (NotFoundException)
+        {
+            _notFound = _deletedElsewhere = true;
+            StateHasChanged();
+            return;
+        }
+        if (_t.LatestVersion != previous.LatestVersion)
+        {
+            var draftUntouched = _newHtml == (previous.Html ?? "")
+                                 && TemplateUi.ToParameters(_newRows).SequenceEqual(previous.Parameters);
+            if (draftUntouched) ResetNewVersion();
+            else _newStale = true;
+            if (_instVersion == previous.LatestVersion && _instParams.SequenceEqual(previous.Parameters)) ResetCreateForm();
+        }
+        StateHasChanged();
+    }
+
+    public void Dispose() => _live?.Dispose();
 
     private void ResetCreateForm()
     {

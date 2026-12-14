@@ -1,5 +1,6 @@
 using ArtifactServer.Application.Common;
 using ArtifactServer.Application.Forms;
+using ArtifactServer.Application.Notifications;
 using ArtifactServer.Application.Templates;
 using ArtifactServer.Domain.Forms;
 using ArtifactServer.Domain.Templates;
@@ -19,14 +20,17 @@ public class TemplateServiceTests
 
     private readonly FakeClock _clock = new(new DateTimeOffset(2026, 12, 14, 12, 0, 0, TimeSpan.Zero));
     private readonly Store _store = new();
+    private readonly ChangeFeed _changes = new();
+    private readonly List<ChangeEvent> _published = [];
     private readonly FormService _forms;
     private readonly TemplateService _templates;
 
     public TemplateServiceTests()
     {
         var options = Options.Create(new ArtifactServerOptions());
-        _forms = new FormService(_store, new AngleSharpFormHtmlAnalyzer(), new Urls(), options, _clock);
-        _templates = new TemplateService(_store, _store, _forms, new Urls(), _clock);
+        _forms = new FormService(_store, new AngleSharpFormHtmlAnalyzer(), new Urls(), options, _clock, _changes);
+        _templates = new TemplateService(_store, _store, _forms, new Urls(), _clock, _changes);
+        _changes.Subscribe(_published.Add);
     }
 
     private Task<TemplateDetailsDto> CreateV1() => _templates.CreateAsync(new CreateTemplateRequest(
@@ -180,9 +184,70 @@ public class TemplateServiceTests
         Assert.Equal("<p>first {{b}}</p>", html);
     }
 
+    [Fact]
+    public async Task Instance_changes_are_published_for_the_form_and_its_template()
+    {
+        var t = await CreateV1();
+        var form = await _templates.InstantiateAsync("event-signup", new(Parameters: new Dictionary<string, string?> { ["event"] = "A" }));
+        Assert.Equal([new ChangeEvent(ChangeKind.TemplateUpdated, t.Id), new ChangeEvent(ChangeKind.FormUpdated, form.Id),
+            new ChangeEvent(ChangeKind.TemplateUpdated, t.Id)], _published);
+
+        _published.Clear();
+        await _templates.UpgradeFormAsync(form.Id.ToString(), new(null, new Dictionary<string, string?> { ["event"] = "B" }));
+        Assert.Equal([new ChangeEvent(ChangeKind.FormUpdated, form.Id), new ChangeEvent(ChangeKind.TemplateUpdated, t.Id)], _published);
+
+        _published.Clear();
+        await _forms.DeleteAsync(form.Id.ToString());
+        Assert.Equal([new ChangeEvent(ChangeKind.FormDeleted, form.Id), new ChangeEvent(ChangeKind.TemplateUpdated, t.Id)], _published);
+    }
+
+    [Fact]
+    public async Task Deleting_a_template_publishes_its_deletion_and_the_detached_forms()
+    {
+        var t = await CreateV1();
+        var form = await _templates.InstantiateAsync("event-signup", new(Parameters: new Dictionary<string, string?> { ["event"] = "A" }));
+        _published.Clear();
+        await _templates.DeleteAsync("event-signup");
+        Assert.Equal([new ChangeEvent(ChangeKind.TemplateDeleted, t.Id), new ChangeEvent(ChangeKind.FormUpdated, form.Id)], _published);
+    }
+
+    [Fact]
+    public async Task Rejected_update_publishes_nothing()
+    {
+        await CreateV1();
+        var form = await _templates.InstantiateAsync("event-signup", new(Parameters: new Dictionary<string, string?> { ["event"] = "A" }));
+        _published.Clear();
+        await Assert.ThrowsAsync<ValidationException>(() => _forms.UpdateAsync(form.Id.ToString(), new(Html: "<form></form>")));
+        Assert.Empty(_published);
+    }
+
+    [Fact]
+    public async Task Live_state_changes_version_with_the_definition_and_shows_the_latest_only_when_shared()
+    {
+        await CreateV1();
+        var form = await _templates.InstantiateAsync("event-signup", new(Parameters: new Dictionary<string, string?> { ["event"] = "A" }));
+        _store.Latest = Submission.Create(form.Id, new Dictionary<string, string[]> { ["name"] = ["Ann"] }, _clock.GetUtcNow());
+
+        var before = await _forms.GetLiveStateAsync(form.Id);
+        Assert.True(before.Exists);
+        Assert.Null(before.LatestId);
+        Assert.Equal(before.Version, (await _forms.GetPublicAsync(form.Slug))!.Version);
+
+        _clock.Now = _clock.Now.AddSeconds(1);
+        await _forms.UpdateAsync(form.Id.ToString(), new(ShareLatestSubmission: true));
+        var after = await _forms.GetLiveStateAsync(form.Id);
+        Assert.NotEqual(before.Version, after.Version);
+        Assert.Equal(_store.Latest.Id, after.LatestId);
+        Assert.Equal(["Ann"], after.Latest!.Data["name"]);
+
+        await _forms.DeleteAsync(form.Id.ToString());
+        Assert.Equal(LiveFormStateDto.Deleted, await _forms.GetLiveStateAsync(form.Id));
+    }
+
     private sealed class FakeClock(DateTimeOffset now) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private sealed class Urls : IPublicUrlProvider
@@ -204,7 +269,9 @@ public class TemplateServiceTests
         public Task<IReadOnlyList<(Form Form, int SubmissionCount)>> ListWithCountsAsync(CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<(Form, int)>>(_forms.Select(f => (f, 0)).ToList());
         public Task<int> CountSubmissionsAsync(Guid formId, CancellationToken ct) => Task.FromResult(0);
-        public Task<Submission?> GetLatestSubmissionAsync(Guid formId, CancellationToken ct) => Task.FromResult<Submission?>(null);
+        public Submission? Latest { get; set; }
+        public Task<Submission?> GetLatestSubmissionAsync(Guid formId, CancellationToken ct) =>
+            Task.FromResult(Latest?.FormId == formId ? Latest : null);
         public void Add(Form form) => _forms.Add(form);
         public void Remove(Form form) => _forms.Remove(form);
 

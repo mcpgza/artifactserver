@@ -1,4 +1,5 @@
 using ArtifactServer.Application.Common;
+using ArtifactServer.Application.Notifications;
 using ArtifactServer.Domain.Forms;
 using Microsoft.Extensions.Options;
 
@@ -9,7 +10,8 @@ public sealed class FormService(
     IFormHtmlAnalyzer analyzer,
     IPublicUrlProvider urls,
     IOptions<ArtifactServerOptions> options,
-    TimeProvider clock)
+    TimeProvider clock,
+    IChangeNotifier changes)
 {
     private readonly ArtifactServerOptions _options = options.Value;
 
@@ -31,10 +33,32 @@ public sealed class FormService(
     {
         var form = await forms.GetBySlugAsync(slug, ct);
         if (form is null) return null;
-        LatestSubmissionDto? latest = null;
-        if (form.ShareLatestSubmission && form.IsOpen && await forms.GetLatestSubmissionAsync(form.Id, ct) is { } s)
-            latest = new LatestSubmissionDto(s.SubmittedAt, s.Data);
-        return new PublicFormDto(form.Slug, form.Title, form.Description, form.IsOpen, form.Html, latest, form.Parameters);
+        var (latestId, latest) = await SharedLatestAsync(form, ct);
+        return new PublicFormDto(form.Slug, form.Title, form.Description, form.IsOpen, form.Html, latest, form.Parameters,
+            LiveVersion(form), latestId);
+    }
+
+    /// <summary>Current live state of a public form (see <see cref="LiveFormStateDto"/>); only data the public page already shows.</summary>
+    public async Task<LiveFormStateDto> GetLiveStateAsync(Guid formId, CancellationToken ct = default)
+    {
+        var form = await forms.GetByIdAsync(formId, ct);
+        if (form is null) return LiveFormStateDto.Deleted;
+        var (latestId, latest) = await SharedLatestAsync(form, ct);
+        return new LiveFormStateDto(true, LiveVersion(form), latestId, latest);
+    }
+
+    /// <summary>Id of the form with this slug, for the public live-update stream; null if there is none.</summary>
+    public async Task<Guid?> FindPublicIdAsync(string slug, CancellationToken ct = default) =>
+        (await forms.GetBySlugAsync(slug, ct))?.Id;
+
+    // Every change of the definition sets UpdatedAt (Form mutators), so it identifies the rendered version.
+    private static string LiveVersion(Form form) => form.UpdatedAt.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private async Task<(Guid? Id, LatestSubmissionDto? Latest)> SharedLatestAsync(Form form, CancellationToken ct)
+    {
+        if (!form.ShareLatestSubmission || !form.IsOpen) return (null, null);
+        var s = await forms.GetLatestSubmissionAsync(form.Id, ct);
+        return s is null ? (null, null) : (s.Id, new LatestSubmissionDto(s.SubmittedAt, s.Data));
     }
 
     public async Task<FormDetailsDto> CreateAsync(CreateFormRequest request, CancellationToken ct = default)
@@ -50,6 +74,7 @@ public sealed class FormService(
             request.ShareLatestSubmission);
         forms.Add(form);
         await forms.SaveChangesAsync(ct);
+        changes.Publish(new ChangeEvent(ChangeKind.FormUpdated, form.Id));
         return ToDetails(form, 0, includeHtml: false);
     }
 
@@ -77,6 +102,7 @@ public sealed class FormService(
         if (request.ShareLatestSubmission is { } share) form.SetShareLatestSubmission(share, now);
 
         await forms.SaveChangesAsync(ct);
+        changes.Publish(new ChangeEvent(ChangeKind.FormUpdated, form.Id));
         return ToDetails(form, await forms.CountSubmissionsAsync(form.Id, ct), includeHtml: false);
     }
 
@@ -85,6 +111,8 @@ public sealed class FormService(
         var form = await FindAsync(idOrSlug, ct);
         forms.Remove(form);
         await forms.SaveChangesAsync(ct);
+        changes.Publish(new ChangeEvent(ChangeKind.FormDeleted, form.Id));
+        if (form.TemplateId is { } templateId) changes.Publish(new ChangeEvent(ChangeKind.TemplateUpdated, templateId));
     }
 
     /// <summary>Analyzes HTML without saving (upload preview).</summary>

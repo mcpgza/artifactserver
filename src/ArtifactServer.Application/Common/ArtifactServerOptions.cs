@@ -43,6 +43,12 @@ public sealed class ArtifactServerOptions
     /// <summary>Total delivery attempts per webhook and submission (first try included).</summary>
     public int WebhookMaxAttempts { get; set; } = 4;
 
+    /// <summary>
+    /// Maximum number of open live-update streams of public form pages (server-sent events) at the same time; further
+    /// pages get 503 and retry later. 0 turns live updates of public pages off.
+    /// </summary>
+    public int LiveUpdatesMaxConnections { get; set; } = 1000;
+
     /// <summary>Lease length of a resource lock when the caller gives none, in seconds.</summary>
     public int LockDefaultTtlSeconds { get; set; } = 300;
 

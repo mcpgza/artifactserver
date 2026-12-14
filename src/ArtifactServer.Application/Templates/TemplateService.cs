@@ -1,5 +1,6 @@
 using ArtifactServer.Application.Common;
 using ArtifactServer.Application.Forms;
+using ArtifactServer.Application.Notifications;
 using ArtifactServer.Domain.Forms;
 using ArtifactServer.Domain.Templates;
 
@@ -10,7 +11,8 @@ public sealed class TemplateService(
     IFormRepository forms,
     FormService formService,
     IPublicUrlProvider urls,
-    TimeProvider clock)
+    TimeProvider clock,
+    IChangeNotifier changes)
 {
     public async Task<IReadOnlyList<TemplateSummaryDto>> ListAsync(CancellationToken ct = default)
     {
@@ -49,6 +51,7 @@ public sealed class TemplateService(
         templates.Add(template);
         templates.AddVersion(version);
         await templates.SaveChangesAsync(ct);
+        changes.Publish(new ChangeEvent(ChangeKind.TemplateUpdated, template.Id));
         return await ToDetailsAsync(template, includeHtml: false, ct);
     }
 
@@ -84,6 +87,7 @@ public sealed class TemplateService(
         if (newVersion is not null) templates.AddVersion(newVersion);
 
         await templates.SaveChangesAsync(ct);
+        changes.Publish(new ChangeEvent(ChangeKind.TemplateUpdated, template.Id));
         return await ToDetailsAsync(template, includeHtml: false, ct);
     }
 
@@ -92,9 +96,12 @@ public sealed class TemplateService(
     {
         var template = await FindAsync(idOrSlug, ct);
         var now = clock.GetUtcNow();
-        foreach (var form in await templates.ListInstancesAsync(template.Id, ct)) form.DetachFromTemplate(now);
+        var instances = await templates.ListInstancesAsync(template.Id, ct);
+        foreach (var form in instances) form.DetachFromTemplate(now);
         templates.Remove(template);
         await templates.SaveChangesAsync(ct);
+        changes.Publish(new ChangeEvent(ChangeKind.TemplateDeleted, template.Id));
+        foreach (var form in instances) changes.Publish(new ChangeEvent(ChangeKind.FormUpdated, form.Id));
     }
 
     public async Task<FormDetailsDto> InstantiateAsync(string idOrSlug, InstantiateTemplateRequest request, CancellationToken ct = default)
@@ -114,6 +121,7 @@ public sealed class TemplateService(
         form.ApplyTemplate(template.Id, version.Number, values, html, fields, now);
         forms.Add(form);
         await forms.SaveChangesAsync(ct);
+        PublishInstanceChange(form.Id, template.Id);
         return await formService.GetAsync(form.Id.ToString(), includeHtml: false, ct);
     }
 
@@ -140,6 +148,7 @@ public sealed class TemplateService(
         var (html, fields) = Render(version, values);
         form.ApplyTemplate(template.Id, version.Number, values, html, fields, clock.GetUtcNow());
         await forms.SaveChangesAsync(ct);
+        PublishInstanceChange(form.Id, template.Id);
         return await formService.GetAsync(form.Id.ToString(), includeHtml: false, ct);
     }
 
@@ -149,9 +158,18 @@ public sealed class TemplateService(
         var form = await formService.FindAsync(formIdOrSlug, ct);
         if (form.TemplateId is null)
             throw ValidationException.For("form", $"Form '{form.Slug}' is not linked to a template.");
+        var templateId = form.TemplateId.Value;
         form.DetachFromTemplate(clock.GetUtcNow());
         await forms.SaveChangesAsync(ct);
+        PublishInstanceChange(form.Id, templateId);
         return await formService.GetAsync(form.Id.ToString(), includeHtml: false, ct);
+    }
+
+    /// <summary>The form changed, and so did the template's instance list (count, versions in use).</summary>
+    private void PublishInstanceChange(Guid formId, Guid templateId)
+    {
+        changes.Publish(new ChangeEvent(ChangeKind.FormUpdated, formId));
+        changes.Publish(new ChangeEvent(ChangeKind.TemplateUpdated, templateId));
     }
 
     /// <summary>

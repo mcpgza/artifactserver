@@ -1,7 +1,9 @@
 @page "/admin/templates"
 @attribute [Authorize(Policy = AuthConstants.AdminPolicy)]
 @rendermode InteractiveServer
+@implements IDisposable
 @inject ScopedRunner Runner
+@inject LiveUpdates Live
 
 <PageTitle>Templates</PageTitle>
 
@@ -43,7 +45,20 @@ else
 
 @code {
     private IReadOnlyList<TemplateSummaryDto>? _templates;
+    private IDisposable? _live;
 
-    protected override async Task OnInitializedAsync() =>
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // Template changes, and instance counts (instances are created, upgraded, detached or deleted as forms).
+        if (firstRender)
+            _live = Live.Subscribe(e => e.IsTemplateEvent || e.Kind is ChangeKind.FormUpdated or ChangeKind.FormDeleted,
+                InvokeAsync, async _ => { await LoadAsync(); StateHasChanged(); });
+    }
+
+    private async Task LoadAsync() =>
         _templates = await Runner.Run<TemplateService, IReadOnlyList<TemplateSummaryDto>>(s => s.ListAsync());
+
+    public void Dispose() => _live?.Dispose();
 }

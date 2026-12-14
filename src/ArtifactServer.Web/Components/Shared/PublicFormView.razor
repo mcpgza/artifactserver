@@ -1,4 +1,6 @@
-@* Public form page body shared by /f/{slug} (Fill) and /embed/{slug} (Embed). *@
+@* Public form page body shared by /f/{slug} (Fill) and /embed/{slug} (Embed).
+   The data-artifactserver-live element subscribes the page to live updates (wwwroot/js/form-frame.js and
+   Endpoints/LiveEndpoints.cs): version and latest id identify what was rendered here. *@
 
 @if (Form is null)
 {
@@ -8,18 +10,23 @@
         <p>Check the link.</p>
     </div>
 }
-else if (!Form.IsOpen)
-{
-    <PageTitle>@Form.Title</PageTitle>
-    <div class="notice">
-        <h1>@Form.Title</h1>
-        <p>This form is not accepting responses at the moment.</p>
-    </div>
-}
 else
 {
     <PageTitle>@Form.Title</PageTitle>
-    <FormFrame Html="@Form.Html" Slug="@Form.Slug" Title="@Form.Title" Latest="@Form.Latest" Parameters="@Form.Parameters" />
+    <div class="form-live" data-artifactserver-live="@Form.Slug" data-artifactserver-version="@Form.Version"
+         data-artifactserver-latest-id="@Form.LatestId">
+        @if (!Form.IsOpen)
+        {
+            <div class="notice">
+                <h1>@Form.Title</h1>
+                <p>This form is not accepting responses at the moment.</p>
+            </div>
+        }
+        else
+        {
+            <FormFrame Html="@Form.Html" Slug="@Form.Slug" Title="@Form.Title" Latest="@Form.Latest" Parameters="@Form.Parameters" />
+        }
+    </div>
 }
 
 @code {

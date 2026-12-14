@@ -62,6 +62,9 @@
       return;
     }
 
+    if (d.type === P + 'dirty') { frame.__artifactServerDirty = d.dirty === true; return; }
+    if (d.type === P + 'reload') { refreshPage(frame); return; }
+
     if (d.type !== P + 'submit') return;
 
     // Schema check: fields must be { string: string[] }. The server validates again.
@@ -78,19 +81,118 @@
 
 
     var slug = frame.getAttribute('data-artifactserver-slug');
+    frame.__artifactServerSubmitting = true;
     try {
       var res = await fetch('api/public/forms/' + encodeURIComponent(slug) + '/submissions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fields: fields })
       });
-      if (res.ok) { reply(frame, e.source, true, ''); return; }
+      if (res.ok) {
+        // Remember the id, so the live update that announces this very submission is not taken for someone else's.
+        try { var saved = await res.clone().json(); if (saved && saved.submissionId) ownSubmissions(frame)[saved.submissionId] = true; } catch (_) { }
+        reply(frame, e.source, true, '');
+        return;
+      }
       var msg = '';
       try { var p = await res.json(); msg = p.detail || p.title || ''; } catch (_) { }
       if (res.status === 429) msg = 'Too many submissions. Please try again in a minute.';
       reply(frame, e.source, false, msg || ('Submission failed (HTTP ' + res.status + ').'));
     } catch (_) {
       reply(frame, e.source, false, 'Network error, submission failed.');
+    } finally {
+      frame.__artifactServerSubmitting = false;
+      var queued = frame.__artifactServerQueued;
+      frame.__artifactServerQueued = null;
+      if (queued) queued();
     }
+  });
+
+  // ---- Live updates of public pages (Components/Shared/PublicFormView.razor, Endpoints/LiveEndpoints.cs) ----
+  // The server sends the form's state on connect and after every change: a new version means the definition changed
+  // (HTML, title, open state, ...) and the page is loaded again; a new latest id means another respondent saved the
+  // shared state, which is handed to the form script (artifactserver:latest). Nothing is reloaded while the user has
+  // unsaved input in the form: a banner offers the reload instead.
+
+  function ownSubmissions(frame) { return frame.__artifactServerOwn || (frame.__artifactServerOwn = {}); }
+
+  function liveHost() { return document.querySelector('[data-artifactserver-live]'); }
+
+  function refreshPage(frame) {
+    if (frame && frame.__artifactServerDirty) showBanner();
+    else location.reload();
+  }
+
+  function showBanner() {
+    var host = liveHost();
+    if (!host || host.querySelector('.live-banner')) return;
+    var banner = document.createElement('div');
+    banner.className = 'live-banner';
+    banner.setAttribute('role', 'status');
+    var text = document.createElement('span');
+    text.textContent = 'This form was updated by someone else. Reload to see the changes; your unsaved input will be lost.';
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Reload';
+    button.addEventListener('click', function () { location.reload(); });
+    banner.appendChild(text);
+    banner.appendChild(button);
+    host.insertBefore(banner, host.firstChild);
+  }
+
+  var live = null; // { host, source, retry }
+
+  function stopLive() {
+    if (!live) return;
+    if (live.source) live.source.close();
+    clearTimeout(live.retry);
+    live = null;
+  }
+
+  function startLive() {
+    var host = liveHost();
+    if (live && live.host === host) return;
+    stopLive();
+    if (!host || typeof EventSource !== 'function') return;
+    var state = {
+      version: host.getAttribute('data-artifactserver-version') || '',
+      latestId: host.getAttribute('data-artifactserver-latest-id') || ''
+    };
+    var current = live = { host: host, source: null, retry: 0 };
+
+    function apply(s) {
+      var frame = host.querySelector('iframe[data-artifactserver-slug]');
+      if (!s.exists || s.version !== state.version) { refreshPage(frame); return; }
+      var id = s.latestId || '';
+      if (id === state.latestId || !frame) return;
+      // Wait for this frame's own submit to finish: its answer says whether this update is that submission.
+      if (frame.__artifactServerSubmitting) { frame.__artifactServerQueued = function () { apply(s); }; return; }
+      state.latestId = id;
+      // The frame has an opaque origin, so '*' is the only usable target; the data is what the page already shows.
+      frame.contentWindow.postMessage({ type: P + 'latest', latest: s.latest || null, own: !!ownSubmissions(frame)[id] }, '*');
+    }
+
+    function connect() {
+      if (live !== current) return;
+      var slug = host.getAttribute('data-artifactserver-live');
+      var source = current.source = new EventSource('api/public/forms/' + encodeURIComponent(slug) + '/events');
+      source.addEventListener('state', function (e) {
+        var s;
+        try { s = JSON.parse(e.data); } catch (_) { return; }
+        if (s && typeof s === 'object') apply(s);
+      });
+      source.addEventListener('error', function () {
+        // A dropped connection is retried by EventSource itself; a refused one (404, 503) closes it: try again later.
+        if (source.readyState === 2 && live === current) current.retry = setTimeout(connect, 60000);
+      });
+    }
+    connect();
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startLive);
+  else startLive();
+  // Blazor enhanced navigation swaps the page content without a load event.
+  document.addEventListener('DOMContentLoaded', function () {
+    if (window.Blazor && typeof window.Blazor.addEventListener === 'function') window.Blazor.addEventListener('enhancedload', startLive);
   });
 })();

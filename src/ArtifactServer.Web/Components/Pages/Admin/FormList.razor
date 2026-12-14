@@ -1,7 +1,9 @@
 @page "/admin"
 @attribute [Authorize(Policy = AuthConstants.AdminPolicy)]
 @rendermode InteractiveServer
+@implements IDisposable
 @inject ScopedRunner Runner
+@inject LiveUpdates Live
 
 <PageTitle>Forms</PageTitle>
 
@@ -44,7 +46,18 @@ else
 
 @code {
     private IReadOnlyList<FormSummaryDto>? _forms;
+    private IDisposable? _live;
 
-    protected override async Task OnInitializedAsync() =>
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // Forms and response counts changed by other admins, the API, MCP clients or respondents.
+        if (firstRender) _live = Live.Subscribe(e => e.IsFormEvent, InvokeAsync, async _ => { await LoadAsync(); StateHasChanged(); });
+    }
+
+    private async Task LoadAsync() =>
         _forms = await Runner.Run<FormService, IReadOnlyList<FormSummaryDto>>(s => s.ListAsync());
+
+    public void Dispose() => _live?.Dispose();
 }

@@ -14,7 +14,8 @@ public sealed class SubmissionService(
     IOptions<ArtifactServerOptions> options,
     TimeProvider clock,
     ISubmissionNotifier notifier,
-    IPublicUrlProvider urls)
+    IPublicUrlProvider urls,
+    IChangeNotifier changes)
 {
     public const int MaxPageSize = 500;
     public const int MaxFieldNameLength = 200;
@@ -46,6 +47,7 @@ public sealed class SubmissionService(
         // Queued, not sent inline: a slow or failing receiver must not delay or fail the respondent's submit.
         notifier.Notify(new SubmissionReceived(form.Id, form.Slug, form.Title, submission.Id, submission.SubmittedAt,
             submission.Data, urls.FillUrl(form.Slug), urls.AdminFormUrl(form.Id)));
+        changes.Publish(new ChangeEvent(ChangeKind.SubmissionsChanged, form.Id));
         return new SubmitResult(submission.Id, submission.SubmittedAt);
     }
 
@@ -70,6 +72,7 @@ public sealed class SubmissionService(
         var s = await submissions.GetByIdAsync(id, ct) ?? throw new NotFoundException($"Submission '{id}' was not found.");
         submissions.Remove(s);
         await submissions.SaveChangesAsync(ct);
+        changes.Publish(new ChangeEvent(ChangeKind.SubmissionsChanged, s.FormId));
     }
 
     /// <summary>Column order for tabular views: detected fields in document order, then extra keys seen in submissions.</summary>

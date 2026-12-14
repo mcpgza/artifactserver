@@ -25,6 +25,7 @@ builder.Services.AddSingleton<RequestBaseUrlTracker>();
 builder.Services.AddScoped<IPublicUrlProvider, PublicUrlProvider>();
 builder.Services.AddSingleton<ApiKeyValidator>();
 builder.Services.AddSingleton<ScopedRunner>();
+builder.Services.AddSingleton<LiveUpdates>();
 
 // Authentication: requests carrying an API key use the ApiKey scheme, everything else the admin cookie.
 builder.Services.AddAuthentication(AuthConstants.SelectorScheme)
@@ -136,6 +137,7 @@ app.UseAntiforgery();
 
 app.MapStaticAssets();
 app.MapArtifactServerApi();
+app.MapLiveUpdates();
 app.MapMcp("/mcp").RequireAuthorization(AuthConstants.AdminPolicy);
 app.MapPost("/logout", async (HttpContext ctx) =>
 {

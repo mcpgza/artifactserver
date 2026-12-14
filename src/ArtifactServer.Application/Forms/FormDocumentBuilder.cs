@@ -21,12 +21,17 @@ public static class FormDocumentBuilder
     //  - window.ArtifactServer.latest is { submittedAt, data } of the latest submission when the form shares it
     //    (Form.ShareLatestSubmission), otherwise null.
     //  - window.ArtifactServer.params is { name: value } of a form created from a template (string values), otherwise {}.
+    //  - Live updates: when the shared latest submission changes (another respondent saved), window.ArtifactServer.latest
+    //    is replaced and a cancelable "artifactserver:latest" CustomEvent is dispatched on window with detail
+    //    { latest, own } (own: this frame's own submission). A listener that applies the new state calls
+    //    preventDefault(); otherwise the page reloads the form, or, if the user has typed into it, offers a reload.
     private const string BridgeScript = """
 <script data-artifactserver-bridge>
 (function () {
   'use strict';
   var P = 'artifactserver:';
   var pending = false;
+  var dirty = false;
   function post(msg) { parent.postMessage(msg, '*'); }
   function normalize(data) {
     var out = {};
@@ -68,9 +73,26 @@ public static class FormDocumentBuilder
     if (this.getAttribute('data-artifactserver') === 'manual') return nativeSubmit.call(this);
     send(fromForm(this));
   };
+  // Unsaved user input: the parent page does not reload the form under the user's hands while this is set.
+  function setDirty(value) {
+    if (dirty === value) return;
+    dirty = value;
+    post({ type: P + 'dirty', dirty: value });
+  }
+  function onInput(e) { if (e.isTrusted) setDirty(true); }
+  window.addEventListener('input', onInput, true);
+  window.addEventListener('change', onInput, true);
   window.addEventListener('message', function (e) {
-    if (e.source !== parent || !e.data || e.data.type !== P + 'result') return;
+    if (e.source !== parent || !e.data) return;
+    if (e.data.type === P + 'latest') {
+      window.ArtifactServer.latest = e.data.latest || null;
+      var lev = new CustomEvent(P + 'latest', { detail: { latest: window.ArtifactServer.latest, own: !!e.data.own }, cancelable: true });
+      if (window.dispatchEvent(lev) && !e.data.own) post({ type: P + 'reload' });
+      return;
+    }
+    if (e.data.type !== P + 'result') return;
     pending = false;
+    if (e.data.ok) setDirty(false);
     var ev = new CustomEvent(P + 'result', { detail: { ok: !!e.data.ok, message: e.data.message || '' }, cancelable: true });
     if (!window.dispatchEvent(ev)) return;
     if (e.data.ok) {

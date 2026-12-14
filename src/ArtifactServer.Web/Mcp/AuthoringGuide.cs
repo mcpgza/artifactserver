@@ -49,7 +49,12 @@ and exposes the submissions through this MCP server and the REST API.
   from the newest submission (null when there is none or the option is off). Read it on startup, e.g.
   var saved = window.ArtifactServer.latest; var board = saved && saved.data.board ? JSON.parse(saved.data.board[0]) : seed;
 - Save the whole state in every submission (e.g. one JSON string field), because only the latest one is handed back.
-  The value is current as of page load; another person's later save is not pushed into an open page.
+- Another person's later save reaches open pages live: window.ArtifactServer.latest is replaced and a cancelable
+  CustomEvent "artifactserver:latest" is dispatched on window with detail { latest, own } (own: this page's own save).
+  Apply the new state in a listener and call event.preventDefault(); without that the page reloads the form, or
+  offers a reload if the user has typed into it. Example:
+  window.addEventListener('artifactserver:latest', function (e) { if (!e.detail.own) render(parse(e.detail.latest)); e.preventDefault(); });
+- When the form itself is changed (HTML, title, closed, template upgrade), open pages reload on their own.
 - Anyone with the fill-in link can read that submission, so do not use this for personal or confidential answers.
 
 ## Embedding in another website

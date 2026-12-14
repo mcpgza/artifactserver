@@ -1,7 +1,9 @@
 @page "/admin/forms/{Id:guid}"
 @attribute [Authorize(Policy = AuthConstants.AdminPolicy)]
 @rendermode InteractiveServer
+@implements IDisposable
 @inject ScopedRunner Runner
+@inject LiveUpdates Live
 @inject NavigationManager Nav
 @inject IJSRuntime JS
 
@@ -10,6 +12,10 @@
 @if (_notFound)
 {
     <h1>Form not found</h1>
+    @if (_deletedElsewhere)
+    {
+        <p class="muted">It was deleted elsewhere (by another admin, the API or an MCP client).</p>
+    }
 }
 else if (_form is null)
 {
@@ -140,6 +146,13 @@ else
                 {
                     <p class="muted">Replacing the HTML keeps the existing responses; the field list is detected again.</p>
                 }
+                @if (_editStale)
+                {
+                    <p class="notice-inline">
+                        This form was changed elsewhere while you were editing. Saving overwrites those changes.
+                        <button class="link" @onclick="DiscardDraft">Discard my changes</button>
+                    </p>
+                }
                 <label for="title">Title</label>
                 <input id="title" @bind="_editTitle" maxlength="200" />
                 @if (!IsInstance)
@@ -212,6 +225,11 @@ else
     private List<string> _templateErrors = [];
     private bool _applying;
 
+    // Live updates (changes by other admins, the API, MCP clients and respondents)
+    private IDisposable? _live;
+    private bool _deletedElsewhere;
+    private bool _editStale;
+
     private bool IsInstance => _form?.TemplateId is not null;
 
     protected override async Task OnParametersSetAsync()
@@ -231,10 +249,88 @@ else
     private async Task LoadFormAsync()
     {
         _form = await Runner.Run<FormService, FormDetailsDto>(s => s.GetAsync(Id.ToString(), includeHtml: true));
-        _editTitle = _form.Title;
-        _editHtml = _form.Html ?? "";
+        DiscardDraft();
         await LoadTemplateAsync();
     }
+
+    private void DiscardDraft()
+    {
+        _editTitle = _form!.Title;
+        _editHtml = _form.Html ?? "";
+        _editStale = false;
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (!firstRender) return;
+        _live = Live.Subscribe(
+            e => (e.IsFormEvent && e.Id == Id) || (e.IsTemplateEvent && e.Id == _form?.TemplateId),
+            InvokeAsync, RefreshAsync);
+    }
+
+    /// <summary>Applies changes made elsewhere without losing what the user is typing.</summary>
+    private async Task RefreshAsync(IReadOnlyList<ChangeEvent> batch)
+    {
+        if (_form is null || _notFound) return;
+        if (batch.Any(e => e.Kind == ChangeKind.FormDeleted))
+        {
+            _notFound = _deletedElsewhere = true;
+            StateHasChanged();
+            return;
+        }
+        try
+        {
+            if (batch.Any(e => e.Kind == ChangeKind.FormUpdated))
+            {
+                var draftChanged = _editTitle != _form.Title || (!IsInstance && _editHtml != (_form.Html ?? ""));
+                var previousTemplateId = _form.TemplateId;
+                _form = await Runner.Run<FormService, FormDetailsDto>(s => s.GetAsync(Id.ToString(), includeHtml: true));
+                if (draftChanged) _editStale = _editTitle != _form.Title || (!IsInstance && _editHtml != (_form.Html ?? ""));
+                else DiscardDraft();
+                if (_form.TemplateId != previousTemplateId) await LoadTemplateAsync();
+                else await RefreshTemplateSummaryAsync();
+                if (!IsInstance && _tab == Tab.Template) _tab = Tab.Submissions;
+                _columns = SubmissionService.OrderedColumns(_form.Fields.Select(f => f.Name), _submissions.Select(s => s.Data.Keys));
+            }
+            else if (batch.Any(e => e.IsTemplateEvent))
+            {
+                await RefreshTemplateSummaryAsync();
+            }
+            if (batch.Any(e => e.Kind == ChangeKind.SubmissionsChanged)) await ReloadSubmissionsAsync();
+        }
+        catch (NotFoundException)
+        {
+            _notFound = _deletedElsewhere = true;
+        }
+        StateHasChanged();
+    }
+
+    /// <summary>Template title and versions for the meta row and the version list; the selection and the values being edited stay.</summary>
+    private async Task RefreshTemplateSummaryAsync()
+    {
+        if (_form!.TemplateId is not { } templateId) { _template = null; return; }
+        try
+        {
+            _template = await Runner.Run<TemplateService, TemplateDetailsDto>(s => s.GetAsync(templateId.ToString(), includeHtml: false));
+        }
+        catch (NotFoundException)
+        {
+            _template = null;
+        }
+    }
+
+    /// <summary>The responses again, as many as are shown now (at least one page).</summary>
+    private async Task ReloadSubmissionsAsync()
+    {
+        var limit = Math.Clamp(_submissions.Count, PageSize, SubmissionService.MaxPageSize);
+        var page = await Runner.Run<SubmissionService, PagedResult<SubmissionDto>>(s =>
+            s.ListAsync(Id.ToString(), offset: 0, limit: limit));
+        _submissions = page.Items.ToList();
+        _total = page.Total;
+        _columns = SubmissionService.OrderedColumns(_form!.Fields.Select(f => f.Name), _submissions.Select(s => s.Data.Keys));
+    }
+
+    public void Dispose() => _live?.Dispose();
 
     private async Task LoadTemplateAsync()
     {

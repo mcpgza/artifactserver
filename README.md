@@ -75,6 +75,7 @@ sign in with the API key.
 | `WebhookTimeoutSeconds` | 10 | HTTP timeout of one webhook attempt (seconds). |
 | `LockDefaultTtlSeconds` | 300 | Resource lock lease duration if the caller does not specify one (seconds). |
 | `LockMaxTtlSeconds` | 86 400 | Longest lease that can be requested (seconds). |
+| `LiveUpdatesMaxConnections` | 1 000 | Open live-update streams of public pages at the same time; 0 turns them off. See [Live updates](#live-updates). |
 | `WebhookMaxAttempts` | 4 | Total delivery attempts per webhook and submission (including the first attempt). |
 
 ### Webhook notifications
@@ -192,9 +193,29 @@ window.ArtifactServer.latest // { submittedAt: "2026-12-09T18:39:48+00:00", data
 ```
 
 - The form should submit its full state on every save (e.g. in a JSON field), because only the latest one is returned.
-- The value is current as of page load; a later save by another user does not update an already open page.
+- A later save by someone else reaches open pages live (see [Live updates](#live-updates)): `window.ArtifactServer.latest`
+  is replaced and a cancelable `artifactserver:latest` event is dispatched on `window` with `detail { latest, own }`
+  (`own`: the page's own save). A form that applies the new state itself calls `event.preventDefault()`; otherwise the
+  page reloads the form (or, if the user has typed into it, shows a reload banner).
 - Anyone with the link can see the latest submission, so do not enable it on a form that collects personal or
   confidential responses. It is disabled by default.
+
+### Live updates
+
+Open pages follow changes made elsewhere: by another admin, the REST API, an MCP client or another respondent.
+
+- **Admin pages** (form list, form details, templates) refresh on their own: responses, counts, title, status,
+  template versions. A draft being edited (form HTML or title, new template version) is kept; a notice says that it
+  was changed elsewhere and saving would overwrite that.
+- **Public pages** (`/f/{slug}`, `/embed/{slug}`) listen on `GET /api/public/forms/{slug}/events` (server-sent
+  events). When the form definition changes (HTML, title, open/closed, sharing, template upgrade, deletion), the page
+  reloads; if the user has unsaved input in the form, a banner offers the reload instead. A new shared latest
+  submission is handed to the open form without reloading (see [Stateful forms](#stateful-forms-returning-the-latest-submission)).
+- The stream carries only what the public page already shows: the form's version stamp and, for forms that share it,
+  the latest submission. `LiveUpdatesMaxConnections` limits the open streams; pages over the limit get 503 and retry
+  a minute later.
+- Changes are announced inside the application process, so live updates work with a single application instance
+  (as in `deploy/docker-compose.yml`); several instances behind a load balancer would need a shared message bus.
 
 ### Templates, versions and instances
 
@@ -308,6 +329,7 @@ Authentication: `X-Api-Key: <key>` or `Authorization: Bearer <key>`.
 | GET | `/api/locks?key=` | The active lock of a key, or 404 if free |
 | DELETE | `/api/locks?key=` | Forced release |
 | POST | `/api/public/forms/{slug}/submissions` | Public submission `{fields: {name: [values]}}` (rate limited) |
+| GET | `/api/public/forms/{slug}/events` | Live updates of the public page (server-sent events, `state` events: `{exists, version, latestId, latest}`) |
 
 Errors are returned as RFC 9457 problem details (400 validation, 404, 409 closed form, 413 too large, 429).
 
