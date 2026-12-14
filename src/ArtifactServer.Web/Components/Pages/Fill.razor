@@ -1,0 +1,18 @@
+@page "/f/{Slug}"
+@layout PublicLayout
+@inject FormService Forms
+
+<PublicFormView Form="@_form" />
+
+@code {
+    [Parameter] public string Slug { get; set; } = "";
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
+
+    private PublicFormDto? _form;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _form = await Forms.GetPublicAsync(Slug);
+        if (_form is null && HttpContext is not null) HttpContext.Response.StatusCode = StatusCodes.Status404NotFound;
+    }
+}

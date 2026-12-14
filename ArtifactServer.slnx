@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ArtifactServer.Application/ArtifactServer.Application.csproj" />
+    <Project Path="src/ArtifactServer.Domain/ArtifactServer.Domain.csproj" />
+    <Project Path="src/ArtifactServer.Infrastructure/ArtifactServer.Infrastructure.csproj" />
+    <Project Path="src/ArtifactServer.Web/ArtifactServer.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ArtifactServer.Tests/ArtifactServer.Tests.csproj" />
+  </Folder>
+</Solution>

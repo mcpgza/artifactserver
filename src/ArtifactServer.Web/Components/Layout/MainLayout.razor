@@ -1,0 +1,27 @@
+﻿@inherits LayoutComponentBase
+
+<div class="admin-shell">
+    <header class="admin-header">
+        <a class="brand" href="admin">ArtifactServer</a>
+        <nav>
+            <AuthorizeView>
+                <Authorized>
+                    <NavLink href="admin" Match="NavLinkMatch.All">Forms</NavLink>
+                    <NavLink href="admin/forms/new">New form</NavLink>
+                    <form method="post" action="logout" class="inline">
+                        <button type="submit" class="link">Sign out</button>
+                    </form>
+                </Authorized>
+            </AuthorizeView>
+        </nav>
+    </header>
+    <main class="admin-main">
+        @Body
+    </main>
+</div>
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unexpected error occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">×</span>
+</div>

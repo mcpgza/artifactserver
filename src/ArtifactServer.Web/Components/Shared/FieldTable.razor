@@ -1,0 +1,28 @@
+@using ArtifactServer.Domain.Forms
+
+@if (Fields.Count == 0)
+{
+    <p class="muted">No named fields (fields with a name attribute).</p>
+}
+else
+{
+    <table class="grid compact">
+        <thead><tr><th>Name</th><th>Type</th><th>Label</th><th>Required</th><th>Options</th></tr></thead>
+        <tbody>
+            @foreach (var f in Fields)
+            {
+                <tr>
+                    <td><code>@f.Name</code></td>
+                    <td>@f.Type@(f.Multiple ? " (multiple)" : "")</td>
+                    <td>@f.Label</td>
+                    <td>@(f.Required ? "yes" : "")</td>
+                    <td>@string.Join(", ", f.Options)</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<FormField> Fields { get; set; } = [];
+}

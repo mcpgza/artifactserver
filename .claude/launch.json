@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "artifactserver",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "src/ArtifactServer.Web", "--launch-profile", "http"],
+      "port": 5225
+    }
+  ]
+}

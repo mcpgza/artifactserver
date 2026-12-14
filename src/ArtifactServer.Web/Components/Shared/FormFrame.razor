@@ -1,0 +1,21 @@
+@* Renders form HTML in a sandboxed iframe. wwwroot/js/form-frame.js relays submissions to the API
+   (or rejects them when Preview is true) and resizes the frame to the content height.
+   No allow-same-origin: the form runs in an opaque origin and cannot touch this page, its cookies or storage. *@
+@inject Microsoft.Extensions.Options.IOptions<ArtifactServerOptions> Options
+
+<iframe class="form-frame"
+        title="@Title"
+        sandbox="allow-scripts allow-forms allow-popups allow-modals"
+        referrerpolicy="no-referrer"
+        data-artifactserver-slug="@Slug"
+        data-artifactserver-preview="@(Preview ? "true" : "false")"
+        srcdoc="@FormDocumentBuilder.Build(Html, Options.Value.AllowFormNetworkAccess, Latest)"></iframe>
+
+@code {
+    [Parameter, EditorRequired] public string Html { get; set; } = "";
+    [Parameter, EditorRequired] public string Slug { get; set; } = "";
+    [Parameter] public string Title { get; set; } = "Form";
+    [Parameter] public bool Preview { get; set; }
+    /// <summary>Latest submission handed to the form script (window.ArtifactServer.latest); null for none.</summary>
+    [Parameter] public LatestSubmissionDto? Latest { get; set; }
+}

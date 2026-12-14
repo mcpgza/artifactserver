@@ -1,0 +1,115 @@
+@page "/admin/forms/new"
+@attribute [Authorize(Policy = AuthConstants.AdminPolicy)]
+@rendermode InteractiveServer
+@inject ScopedRunner Runner
+@inject NavigationManager Nav
+
+<PageTitle>New form</PageTitle>
+
+<h1>New form</h1>
+
+<div class="two-col">
+    <div class="card">
+        <label for="file">Upload an HTML file</label>
+        <InputFile id="file" accept=".html,.htm,text/html" OnChange="LoadFileAsync" />
+
+        <label for="html">or paste the HTML</label>
+        <textarea id="html" class="code" rows="16" @bind="_html" @bind:event="oninput" @bind:after="Analyze"></textarea>
+
+        <label for="title">Title</label>
+        <input id="title" @bind="_title" maxlength="200" />
+
+        <label for="slug">Slug (optional)</label>
+        <input id="slug" @bind="_slug" placeholder="automatic: title + random suffix" maxlength="80" />
+
+        <label for="desc">Description (optional)</label>
+        <textarea id="desc" rows="2" @bind="_description" maxlength="2000"></textarea>
+
+        <label class="check"><input type="checkbox" @bind="_isOpen" /> Accept responses immediately</label>
+        <label class="check"><input type="checkbox" @bind="_shareLatest" /> Give the form its latest submission (resumable state; anyone with the link can see it)</label>
+
+        @if (_errors.Count > 0)
+        {
+            <ul class="error">
+                @foreach (var e in _errors) { <li>@e</li> }
+            </ul>
+        }
+        <button class="primary" disabled="@_saving" @onclick="SaveAsync">Save and publish</button>
+    </div>
+
+    <div>
+        @if (_analysis is not null)
+        {
+            <div class="card">
+                <h2>Detected fields (@_analysis.Fields.Count)</h2>
+                @if (_analysis.FormCount == 0)
+                {
+                    <p class="error">The HTML has no &lt;form&gt; element.</p>
+                }
+                <FieldTable Fields="_analysis.Fields" />
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(_html))
+        {
+            <h2>Preview</h2>
+            <FormFrame Html="@_html" Slug="preview" Preview="true" />
+        }
+    </div>
+</div>
+
+@code {
+    private const long MaxUploadBytes = 2_000_000;
+
+    private string _html = "";
+    private string _title = "";
+    private string? _slug;
+    private string? _description;
+    private bool _isOpen = true;
+    private bool _shareLatest;
+    private bool _saving;
+    private FormHtmlAnalysis? _analysis;
+    private List<string> _errors = [];
+
+    private async Task LoadFileAsync(InputFileChangeEventArgs e)
+    {
+        _errors.Clear();
+        try
+        {
+            await using var stream = e.File.OpenReadStream(MaxUploadBytes);
+            using var reader = new StreamReader(stream);
+            _html = await reader.ReadToEndAsync();
+            await Analyze();
+        }
+        catch (IOException)
+        {
+            _errors.Add($"The file is larger than {MaxUploadBytes:N0} bytes.");
+        }
+    }
+
+    private async Task Analyze()
+    {
+        if (string.IsNullOrWhiteSpace(_html)) { _analysis = null; return; }
+        _analysis = await Runner.Run<FormService, FormHtmlAnalysis>(s => Task.FromResult(s.Analyze(_html)));
+        if (string.IsNullOrWhiteSpace(_title) && _analysis.DocumentTitle is { } t) _title = t;
+    }
+
+    private async Task SaveAsync()
+    {
+        _errors.Clear();
+        _saving = true;
+        try
+        {
+            var created = await Runner.Run<FormService, FormDetailsDto>(s =>
+                s.CreateAsync(new CreateFormRequest(_title, _html, _slug, _description, _isOpen, _shareLatest)));
+            Nav.NavigateTo($"admin/forms/{created.Id}");
+        }
+        catch (ValidationException ex)
+        {
+            _errors = ex.Errors.SelectMany(e => e.Value.Select(v => $"{e.Key}: {v}")).ToList();
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}

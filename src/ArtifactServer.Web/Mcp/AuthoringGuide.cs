@@ -1,0 +1,89 @@
+using ArtifactServer.Application.Common;
+using ArtifactServer.Application.Submissions;
+
+namespace ArtifactServer.Web.Mcp;
+
+public static class AuthoringGuide
+{
+    private const string Template = """
+# ArtifactServer form authoring guide
+
+ArtifactServer hosts arbitrary HTML forms at a public URL (/f/{slug}), captures what respondents submit,
+and exposes the submissions through this MCP server and the REST API.
+
+## How the form is rendered
+- The HTML is shown inside a sandboxed iframe (sandbox="allow-scripts allow-forms allow-popups allow-modals",
+  no allow-same-origin). Inline <style> and <script>, and external CSS/JS/fonts from CDNs, work.
+  Cookies, localStorage and sessionStorage are NOT available (opaque origin): do not rely on them.
+- A complete document (<!DOCTYPE html><html><head>...</head><body>...</body></html>) is preferred.
+  Include <meta name="viewport" content="width=device-width, initial-scale=1"> for mobile.
+- The iframe height follows the document height automatically; do not use fixed 100vh layouts.
+- A Content-Security-Policy is injected: form-action 'none' always, and connect-src 'none' unless the
+  server enables AllowFormNetworkAccess. So fetch/XHR/WebSocket calls from form code are blocked by default:
+  embed option lists and data in the HTML instead of loading them at runtime. Loading scripts, styles,
+  fonts and images from CDNs still works.
+
+## How submissions are captured
+- Every <form> submit is captured automatically after native HTML5 validation passed.
+  The data is collected with FormData, so ONLY elements with a `name` attribute are submitted.
+- Do not set `action`/`method`; they are ignored. Do not call fetch() to submit.
+- Each field is stored as an array of strings: name -> [values]. Checkbox groups / <select multiple>
+  share one name and produce several values. Unchecked checkboxes are absent.
+- Use stable, descriptive, machine-friendly names (e.g. "email", "company_size", "topics").
+  Labels (<label for>, wrapping <label>, <legend> for radio/checkbox groups, aria-label) are extracted
+  and shown to whoever reads the data, so label every field.
+- Use native validation (required, type="email", min/max, pattern) for validation.
+- <input type="file"> is recorded only as "filename (size bytes, type)"; file contents are NOT uploaded.
+
+## Custom JavaScript submission
+- To submit computed or non-form data, add data-artifactserver="manual" to the <form> (disables auto capture)
+  and call: window.ArtifactServer.submit({ field: "value", list: ["a", "b"] }).
+- After the server answers, a cancelable CustomEvent "artifactserver:result" is dispatched on window with
+  detail { ok: boolean, message: string }. If no listener calls event.preventDefault(), a default
+  thank-you screen replaces the page (on success) or an alert is shown (on failure).
+
+## Resuming from the latest submission (stateful forms)
+- A form whose code is the only state holder (a board, a checklist, a running document) cannot reload its state:
+  there is no storage and no network access. Create or update it with shareLatestSubmission=true instead.
+- The public page then sets window.ArtifactServer.latest = { submittedAt: "ISO-8601", data: { field: ["values"] } }
+  from the newest submission (null when there is none or the option is off). Read it on startup, e.g.
+  var saved = window.ArtifactServer.latest; var board = saved && saved.data.board ? JSON.parse(saved.data.board[0]) : seed;
+- Save the whole state in every submission (e.g. one JSON string field), because only the latest one is handed back.
+  The value is current as of page load; another person's later save is not pushed into an open page.
+- Anyone with the fill-in link can read that submission, so do not use this for personal or confidential answers.
+
+## Embedding in another website
+- A form can be embedded in a page of an origin listed in the server setting ArtifactServer:EmbedAllowedOrigins:
+  <div data-artifactserver-form="SLUG"></div><script src="BASE_URL/embed.js" async></script>
+  BASE_URL is the origin of the form's fill-in URL. The iframe follows the form's height.
+- The host page receives a bubbling "artifactserver:submitted" event on that element, detail { slug, ok, message }.
+- The form itself needs no changes: it runs in the same sandbox and uses the same bridge as on /f/{slug}.
+
+## Limits
+- Max HTML size: {MaxHtml} characters. Max submission body: {MaxBody} bytes. Max {MaxFields} field names per submission.
+- Public submissions are rate limited to {PerMinute} per minute per client IP.
+- Field names: 1-{MaxName} characters.
+
+## Minimal example
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feedback</title></head>
+<body>
+<form>
+  <label for="name">Name</label><input id="name" name="name" required>
+  <fieldset><legend>Areas of interest</legend>
+    <label><input type="checkbox" name="topics" value="ai"> AI</label>
+    <label><input type="checkbox" name="topics" value="web"> Web</label>
+  </fieldset>
+  <button type="submit">Send</button>
+</form>
+</body></html>
+""";
+
+    public static string Build(ArtifactServerOptions o) => Template
+        .Replace("{MaxHtml}", o.MaxFormHtmlLength.ToString())
+        .Replace("{MaxBody}", o.MaxSubmissionBytes.ToString())
+        .Replace("{MaxFields}", o.MaxSubmissionFields.ToString())
+        .Replace("{PerMinute}", o.SubmissionsPerMinutePerIp.ToString())
+        .Replace("{MaxName}", SubmissionService.MaxFieldNameLength.ToString());
+}

@@ -1,0 +1,72 @@
+# ArtifactServer on a Linux server: app and its own PostgreSQL.
+# Ports 80/443 of the server belong to a reverse proxy of another stack (its compose network: PLATFORM_NETWORK).
+# The proxy terminates HTTPS for SITE_ADDRESS and forwards to artifactserver-app:8080 over that network; with Caddy:
+#   <SITE_ADDRESS> {
+#   	reverse_proxy artifactserver-app:8080
+#   }
+# Deploy from a workstation: deploy/deploy.ps1. Secrets: deploy/.env on the server (see .env.example).
+name: artifactserver
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+services:
+  artifactserver-db:
+    <<: *service
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: artifactserver
+      POSTGRES_USER: artifactserver
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U artifactserver -d artifactserver"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 512m
+
+  artifactserver-app:
+    <<: *service
+    image: artifactserver:${IMAGE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    pull_policy: build
+    # Optional extra settings (e.g. ArtifactServer__Webhooks__0__Url); see .env.example.
+    env_file:
+      - path: app.env
+        required: false
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      # Behind the reverse proxy: scheme and client IP from X-Forwarded-* (links, rate limit per client IP).
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      ConnectionStrings__ArtifactServer: Host=artifactserver-db;Database=artifactserver;Username=artifactserver;Password=${POSTGRES_PASSWORD}
+      ArtifactServer__ApiKeys__0: ${API_KEY:?Set API_KEY in deploy/.env}
+      ArtifactServer__PublicBaseUrl: https://${SITE_ADDRESS:?Set SITE_ADDRESS in deploy/.env}
+    volumes:
+      - dp-keys:/home/app/.aspnet/DataProtection-Keys
+    networks:
+      - default
+      - platform
+    depends_on:
+      artifactserver-db:
+        condition: service_healthy
+    mem_limit: 512m
+
+networks:
+  # The compose network of the stack that owns ports 80/443; its proxy reaches artifactserver-app:8080 through it.
+  # The service name is prefixed so it stays unique on that shared network.
+  platform:
+    external: true
+    name: ${PLATFORM_NETWORK:?Set PLATFORM_NETWORK in deploy/.env}
+
+volumes:
+  db-data:
+  dp-keys:

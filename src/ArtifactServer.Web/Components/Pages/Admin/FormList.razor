@@ -1,0 +1,50 @@
+@page "/admin"
+@attribute [Authorize(Policy = AuthConstants.AdminPolicy)]
+@rendermode InteractiveServer
+@inject ScopedRunner Runner
+
+<PageTitle>Forms</PageTitle>
+
+<div class="toolbar">
+    <h1>Forms</h1>
+    <a class="button primary" href="admin/forms/new">New form</a>
+</div>
+
+@if (_forms is null)
+{
+    <p class="muted">Loading…</p>
+}
+else if (_forms.Count == 0)
+{
+    <div class="card">
+        <p>No forms yet. Upload an HTML form generated in Claude, or create one from Claude with the MCP <code>create_form</code> tool.</p>
+    </div>
+}
+else
+{
+    <table class="grid">
+        <thead>
+            <tr><th>Title</th><th>Slug</th><th>Status</th><th class="num">Responses</th><th>Created</th><th></th></tr>
+        </thead>
+        <tbody>
+            @foreach (var f in _forms)
+            {
+                <tr>
+                    <td><a href="admin/forms/@f.Id">@f.Title</a></td>
+                    <td><code>@f.Slug</code></td>
+                    <td><span class="badge @(f.IsOpen ? "ok" : "off")">@(f.IsOpen ? "Open" : "Closed")</span></td>
+                    <td class="num">@f.SubmissionCount</td>
+                    <td>@f.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                    <td><a href="@f.FillUrl" target="_blank" rel="noopener">Open</a></td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private IReadOnlyList<FormSummaryDto>? _forms;
+
+    protected override async Task OnInitializedAsync() =>
+        _forms = await Runner.Run<FormService, IReadOnlyList<FormSummaryDto>>(s => s.ListAsync());
+}

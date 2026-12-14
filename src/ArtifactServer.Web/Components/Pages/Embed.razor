@@ -1,0 +1,27 @@
+@page "/embed/{Slug}"
+@layout EmbedLayout
+@inject FormService Forms
+@inject Microsoft.Extensions.Options.IOptionsMonitor<ArtifactServerOptions> Options
+
+@* Framed by a page of an allowed origin (wwwroot/embed.js). Program.cs replaces the framing headers on /embed.
+   The host origin from ?origin= is echoed only when it is on the allowlist; form-frame.js then reports the page
+   height and submission outcomes to that origin, and to no other. *@
+<HeadContent><meta name="robots" content="noindex" /></HeadContent>
+<div class="embed-main" data-artifactserver-embed-origin="@_hostOrigin">
+    <PublicFormView Form="@_form" />
+</div>
+
+@code {
+    [Parameter] public string Slug { get; set; } = "";
+    [SupplyParameterFromQuery(Name = "origin")] public string? Origin { get; set; }
+
+    private PublicFormDto? _form;
+    private string? _hostOrigin;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _hostOrigin = EmbedOrigins.Match(Origin, EmbedOrigins.Parse(Options.CurrentValue.EmbedAllowedOrigins));
+        // Not found renders the notice with 200 here: a re-executed 404 page would replace the embed layout.
+        _form = await Forms.GetPublicAsync(Slug);
+    }
+}

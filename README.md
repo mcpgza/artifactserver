@@ -1,0 +1,297 @@
+# ArtifactServer
+
+Publishes HTML forms generated with Claude (or anything else), collects responses, and returns them to Claude
+through an MCP server and a REST API. .NET 10, Blazor (Interactive Server + static SSR), clean architecture, PostgreSQL.
+
+## Architecture
+
+```
+src/
+  ArtifactServer.Domain          Entities: Form, Submission, FormField. No dependencies.
+  ArtifactServer.Application     Use cases (FormService, SubmissionService), DTOs, ports
+                                (IFormRepository, ISubmissionRepository, IFormHtmlAnalyzer, IPublicUrlProvider,
+                                ISubmissionNotifier), slug generation, bridge script injection, CSV export.
+  ArtifactServer.Infrastructure  EF Core + Npgsql (jsonb), repositories, migrations, AngleSharp HTML analyzer,
+                                webhook queue and sender (background service).
+  ArtifactServer.Web             Blazor UI, REST endpoints, MCP server (/mcp), API key + cookie auth.
+tests/
+  ArtifactServer.Tests           xUnit: slug, bridge injection, HTML analysis, CSV, webhook, resource lock.
+```
+
+Dependency direction: Web → Infrastructure → Application → Domain (Web also uses Application directly).
+
+### How form filling works
+
+1. The form HTML is stored unchanged (`forms.html`). On upload, AngleSharp extracts the fields
+   (name, type, label, required, options) into the `forms.fields` jsonb column. This helps interpret the data but
+   does not restrict submissions.
+2. The `/f/{slug}` page renders the HTML in a sandboxed iframe (`srcdoc`,
+   `sandbox="allow-scripts allow-forms allow-popups allow-modals"`, **no** `allow-same-origin`). The form
+   code runs in an opaque origin, so it cannot access the host page, its cookies or its storage.
+3. The bridge script injected into the iframe (`FormDocumentBuilder`) intercepts the `submit` event (after native
+   HTML5 validation) and the `form.submit()` call, builds a `{name: [values]}` object from `FormData`, and
+   passes it to the parent page via `postMessage`.
+4. The parent page (`wwwroot/js/form-frame.js`) accepts messages only from its own iframes, POSTs the data to the
+   `/api/public/forms/{slug}/submissions` endpoint, and sends the result back to the iframe (thank-you screen
+   or error message). The iframe height adjusts automatically to the content.
+5. The response is stored in the `submissions.data` jsonb column.
+
+The form authoring rules (field names, `data-artifactserver="manual"`, `window.ArtifactServer.submit(...)`,
+`artifactserver:result` event, limits) are returned by the MCP `get_authoring_guide` tool; Claude works from these.
+
+## Setup
+
+Prerequisites: .NET SDK 10+ (net10.0 target), PostgreSQL.
+
+```powershell
+dotnet user-secrets set "ConnectionStrings:ArtifactServer" "Host=localhost;Port=5432;Database=artifactserver;Username=postgres;Password=<password>" --project src/ArtifactServer.Web
+```
+
+```powershell
+dotnet user-secrets set "ArtifactServer:ApiKeys:0" "<long random key>" --project src/ArtifactServer.Web
+```
+
+```powershell
+dotnet run --project src/ArtifactServer.Web
+```
+
+On startup, migrations run automatically (`ArtifactServer:ApplyMigrationsOnStartup`, default true),
+and the database is created if the user has permission to do so. Admin UI: `http://localhost:5225/admin`,
+sign in with the API key.
+
+### Configuration (`ArtifactServer` section)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `PublicBaseUrl` | empty | Absolute base of the fill links (e.g. `https://forms.example.com`). If empty, derived from the request host. |
+| `ApiKeys` | `[]` | Accepted keys (REST, MCP, admin sign-in). With no keys, every protected request is rejected. |
+| `ApplyMigrationsOnStartup` | `true` | Run EF migrations on startup. |
+| `MaxFormHtmlLength` | 2 000 000 | Max. length of form HTML (characters). |
+| `MaxSubmissionBytes` | 1 000 000 | Max. size of one submission (bytes). |
+| `MaxSubmissionFields` | 500 | Max. field names per submission. |
+| `EmbedAllowedOrigins` | `[]` | Origins (`https://host[:port]`) whose pages may embed the forms (`*` = any website), see [Embedding a form in your own website](#embedding-a-form-in-your-own-website). |
+| `SubmissionsPerMinutePerIp` | 30 | Rate limit for public submissions per IP per minute. |
+| `Webhooks` | `[]` | Endpoints to notify on submission, see [Webhook notifications](#webhook-notifications). |
+| `WebhookTimeoutSeconds` | 10 | HTTP timeout of one webhook attempt (seconds). |
+| `LockDefaultTtlSeconds` | 300 | Resource lock lease duration if the caller does not specify one (seconds). |
+| `LockMaxTtlSeconds` | 86 400 | Longest lease that can be requested (seconds). |
+| `WebhookMaxAttempts` | 4 | Total delivery attempts per webhook and submission (including the first attempt). |
+
+### Webhook notifications
+
+After every accepted submission the server sends a `POST` (JSON) to the configured URLs. Delivery runs from a
+background queue; it does not slow down or fail the response to the person filling in the form.
+
+```powershell
+dotnet user-secrets set "ArtifactServer:Webhooks:0:Url" "https://example.com/hooks/artifactserver" --project src/ArtifactServer.Web
+```
+
+```powershell
+dotnet user-secrets set "ArtifactServer:Webhooks:0:Secret" "<long random secret>" --project src/ArtifactServer.Web
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `Url` | – | Absolute http(s) URL. An invalid URL is skipped on startup with a warning. |
+| `Secret` | empty | If set, every request gets an `X-ArtifactServer-Signature: sha256=<hex>` header. |
+| `IncludeData` | `false` | The submitted responses are included in the payload. By default only the form, the submission id and the links are sent. |
+| `Forms` | `[]` | Only for these forms (slug or id). If empty, for all forms. |
+| `Format` | `Default` | `Default`: the JSON below. `ClaudeRoutine`: starts a Claude Code routine, see below. |
+| `BearerToken` | empty | `Authorization: Bearer <token>` header. |
+| `Headers` | `{}` | Additional headers; on a name match they override the format's defaults. |
+
+Headers: `X-ArtifactServer-Event: submission.created`, `X-ArtifactServer-Delivery` (the same on retries,
+for deduplication), `X-ArtifactServer-Timestamp` (Unix seconds), and, if a secret is set,
+`X-ArtifactServer-Signature`. The signature is HMAC-SHA256 over the UTF-8 bytes of `"{timestamp}.{raw body}"`, with
+the secret as the key. The receiver should verify it and reject requests with old timestamps (against replay).
+
+```json
+{
+  "event": "submission.created",
+  "deliveryId": "…",
+  "text": "New submission: <title> (2026-12-06 14:13 UTC) - <admin link>",
+  "form": { "id": "…", "slug": "…", "title": "…", "fillUrl": "…", "adminUrl": "…" },
+  "submission": { "id": "…", "submittedAt": "…", "data": { "fieldName": ["value"] } }
+}
+```
+
+`data` is present only if `IncludeData=true`. The `text` field is a one-line summary for chat webhooks that
+display a `text` property.
+
+Retries: on network error, timeout, 408, 429 and 5xx, with waits of 1, 5, 25 … seconds (at most
+5 minutes), up to `WebhookMaxAttempts`. Other 4xx responses and redirects (3xx) are not retried. The queue lives
+only in memory (1000 items): on restart, notifications not yet delivered are lost; submissions are not.
+Only the webhook scheme and host are logged, because URLs often contain tokens.
+
+#### Starting a Claude Code routine on submission
+
+The API trigger of Claude Code routines (scheduled tasks) starts a new cloud Claude session on every call
+([routines](https://code.claude.com/docs/en/routines),
+[fire API](https://platform.claude.com/docs/en/api/claude-code/routines-fire)). Research preview; requires a
+claude.ai Pro/Max/Team/Enterprise account and Claude Code on the web.
+
+1. On claude.ai/code, create a routine, add an API trigger, and copy the Fire URL and the
+   token (`sk-ant-oat01-…`, shown only once).
+2. The routine's saved prompt must refer to the payload, because Claude receives the `text` field in a
+   `<routine-fire-payload>` block as untrusted data, and works with it only if the prompt asks for it. For example: "The
+   routine-fire-payload block is the JSON of an ArtifactServer form submission. Summarize the response, and …".
+3. Configuration:
+
+```powershell
+dotnet user-secrets set "ArtifactServer:Webhooks:0:Url" "https://api.anthropic.com/v1/claude_code/routines/<trig_…>/fire" --project src/ArtifactServer.Web
+```
+
+```powershell
+dotnet user-secrets set "ArtifactServer:Webhooks:0:Format" "ClaudeRoutine" --project src/ArtifactServer.Web
+```
+
+```powershell
+dotnet user-secrets set "ArtifactServer:Webhooks:0:BearerToken" "<sk-ant-oat01-…>" --project src/ArtifactServer.Web
+```
+
+```powershell
+dotnet user-secrets set "ArtifactServer:Webhooks:0:IncludeData" "true" --project src/ArtifactServer.Web
+```
+
+The body is `{"text": "<one-line summary>\n\n<the JSON above>"}`. The headers are `anthropic-version: 2023-06-01` and
+`anthropic-beta: experimental-cc-routine-2026-04-01`, which can be overridden in `Headers`. If the text including
+the responses exceeds 65 536 characters, the responses are omitted and the text says so.
+
+- The cloud session cannot reach a server running on `localhost`, so it cannot read back via MCP either. That is why
+  `IncludeData=true` or a public HTTPS address is needed.
+- The endpoint has no idempotency key, and every accepted call starts a new session. Therefore it retries only on
+  responses documented as retryable (429, 500, 503); not on timeout, network error
+  or any other status. It honors the `Retry-After` header, but gives up if it is longer than 5 minutes.
+- Limit: 30 API calls per hour per routine, 100 per hour per account. Above that, submission notifications
+  are lost (429); the submissions themselves are not.
+- After a successful call, the URL of the started session (`claude_code_session_url`) is logged.
+
+## Connecting Claude
+
+### MCP (Claude Code)
+
+```powershell
+claude mcp add --transport http artifactserver http://localhost:5225/mcp --header "X-Api-Key: <key>"
+```
+
+Tools: `get_authoring_guide`, `list_forms`, `get_form`, `create_form`, `update_form`, `delete_form`,
+`list_submissions` (with the `since` parameter, only new ones), `get_submission`, `delete_submission`,
+`export_submissions_csv`, and the resource locks: `acquire_lock`, `renew_lock`, `release_lock`, `get_lock`,
+`list_locks`, `force_release_lock`.
+
+### Stateful forms (returning the latest submission)
+
+A sandboxed form neither stores nor loads data, so a table or list would lose its state after a reload.
+If `shareLatestSubmission` is enabled on a form (REST, MCP `create_form`/`update_form`, or the
+"Share latest submission" button in the admin UI), the fill page passes the latest submission to the page:
+
+```js
+window.ArtifactServer.latest // { submittedAt: "2026-12-09T18:39:48+00:00", data: { board: ["{...}"] } } or null
+```
+
+- The form should submit its full state on every save (e.g. in a JSON field), because only the latest one is returned.
+- The value is current as of page load; a later save by another user does not update an already open page.
+- Anyone with the link can see the latest submission, so do not enable it on a form that collects personal or
+  confidential responses. It is disabled by default.
+
+### Embedding a form in your own website
+
+A form can be embedded in another website. Your page needs only this:
+
+```html
+<div data-artifactserver-form="SLUG"></div>
+<script src="https://ARTIFACTSERVER-HOST/embed.js" async></script>
+```
+
+- `embed.js` places a `/embed/SLUG?origin=<the page's origin>` iframe into every `data-artifactserver-form` element,
+  and adjusts the iframe height to the form content. Optional attributes: `data-title`
+  (iframe title), `data-height` (initial height in px, default 600).
+- After submission the element dispatches a bubbling `artifactserver:submitted` event, `detail: { slug, ok, message }`:
+  ```js
+  document.addEventListener('artifactserver:submitted', e => { if (e.detail.ok) console.log('submitted', e.detail.slug); });
+  ```
+- For elements inserted later (SPA): `window.ArtifactServerEmbed.scan()` or `window.ArtifactServerEmbed.mount(element)`.
+- Allowing: the embedding page's origin must be added to the `ArtifactServer:EmbedAllowedOrigins` list
+  (in production in the `deploy/app.env` file: `ArtifactServer__EmbedAllowedOrigins__0=https://your-site.example`, then
+  `docker compose up -d`). The origin is scheme + host (+ port), without a path; `www.` and the bare domain are two separate origins.
+  The `*` entry allows any website (`frame-ancestors *`); in that case the height and result messages are also
+  delivered to any http(s) host. Then anyone who knows the slug can embed the form.
+- Only the `/embed/...` path gets the `frame-ancestors 'self' <allowed origins>` header; `/f/...`,
+  the admin UI and the API still cannot be embedded. On a page that is not allowed, the browser does not display the iframe.
+- The server sends the height and result messages to the parent only if the `?origin=` is on the list, and
+  addresses them to exactly that origin.
+- The form runs in a sandboxed iframe just as on the `/f/` page; the submission goes to the same public endpoint,
+  with the same rate limit. If `shareLatestSubmission` is enabled on an embedded form, the latest
+  submission is visible to every visitor of the embedding page.
+
+### Resource locks for parallel agents
+
+Agents running in parallel can take a lease on a key (arbitrary text, e.g. `submission:<id>`, `report:weekly`),
+so they do not work on the same task.
+
+- `acquire_lock(key, owner, ttlSeconds?, note?)` never waits. The response is either `acquired=true` and a `token`, or
+  `acquired=false` and the current holder (`owner`, `note`, `expiresAt`). `owner` should be a unique name per agent.
+- The lease expires after `ttlSeconds` (default 300 s, at most `LockMaxTtlSeconds`). Anyone can acquire an expired lock,
+  so a crashed agent's lock is released on its own. For long work, `renew_lock(key, token)` extends the lease from the
+  current time; if it returns an error, someone else has taken the lock and the agent must stop working.
+- `release_lock(key, token)` releases at the end of the work. `get_lock` and `list_locks(prefix?)` show who holds
+  what; they do not return tokens.
+- `force_release_lock(key)` is for a stuck lock; it deletes regardless of the holder.
+- Atomicity: every operation is a single PostgreSQL statement (`INSERT … ON CONFLICT DO UPDATE … WHERE expires_at <= now`),
+  so of concurrent requests exactly one gets the lock. Time comes from the application server's clock.
+- A lock does not indicate that a task is done. For a completed task, the agent must record that separately (or
+  hold the lock until the task ends); otherwise, after the lease expires, another agent may do the task again.
+
+Typical session: "Create an event registration form and publish it" → Claude calls the
+`get_authoring_guide` tool, then `create_form`, and returns the fill link. Later: "Summarize the
+responses received" → `list_submissions`.
+
+Remote connectors in the claude.ai web interface require a publicly reachable HTTPS endpoint. This
+solution currently uses API key authentication, not OAuth.
+
+### REST API
+
+Authentication: `X-Api-Key: <key>` or `Authorization: Bearer <key>`.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/forms` | List of forms (with response count and fill link) |
+| POST | `/api/forms` | Create: `{title, html, slug?, description?, isOpen?, shareLatestSubmission?}` |
+| GET | `/api/forms/{idOrSlug}?includeHtml=true` | Details, detected fields |
+| PATCH | `/api/forms/{idOrSlug}` | Partial update: `{title?, html?, description?, isOpen?, shareLatestSubmission?, slug?}` (new `slug`: the fill URL changes, the old link stops working, submissions are kept) |
+| DELETE | `/api/forms/{idOrSlug}` | Delete together with responses |
+| GET | `/api/forms/{idOrSlug}/submissions?since=&offset=&limit=` | Responses, newest first (limit ≤ 500) |
+| GET | `/api/forms/{idOrSlug}/submissions.csv` | CSV export (UTF-8 BOM) |
+| GET | `/api/submissions/{id}` | A single response |
+| DELETE | `/api/submissions/{id}` | Delete a response |
+| POST | `/api/locks/acquire` | `{key, owner, ttlSeconds?, note?}` → 200 `{acquired: true, token, lock}` or 409 `{acquired: false, lock}` |
+| POST | `/api/locks/renew` | `{key, token, ttlSeconds?}` → the lock; 409 if the token no longer holds it |
+| POST | `/api/locks/release` | `{key, token}` → 204; 409 if the token does not hold it |
+| GET | `/api/locks?prefix=` | Active locks (without tokens) |
+| GET | `/api/locks?key=` | The active lock of a key, or 404 if free |
+| DELETE | `/api/locks?key=` | Forced release |
+| POST | `/api/public/forms/{slug}/submissions` | Public submission `{fields: {name: [values]}}` (rate limited) |
+
+Errors are returned as RFC 9457 problem details (400 validation, 404, 409 closed form, 413 too large, 429).
+
+## Security notes and limitations
+
+- CSP injected into the iframe: `form-action 'none'` always, `connect-src 'none'` by default
+  (disabled by `AllowFormNetworkAccess=true`). So the form code cannot send the responses to a third party via
+  fetch/XHR/WebSocket calls or native form navigation. The CSP does not close other channels (e.g. image URLs),
+  so upload forms only from a trusted source (your own Claude session).
+- MCP returns submitted data marked as `UNTRUSTED DATA` (against prompt injection): text from anonymous
+  respondents, which Claude treats as data, not as instructions.
+- No file upload: for `<input type="file">` only `file name (size, type)` is stored.
+- Spam protection is currently only an IP-based rate limit. There is no CAPTCHA or honeypot.
+- Behind a reverse proxy, the real client IP (rate limit) and correct links require ForwardedHeaders
+  configuration and setting `PublicBaseUrl`.
+- Server-side validation does not enforce `required` fields: because of dynamic JS forms it accepts any
+  field name.
+
+## Research and open development directions
+
+Analysis of similar solutions: [docs/research/similar-solutions.md](docs/research/similar-solutions.md).
+Not yet implemented from it: spam protection (honeypot, ALTCHA/Turnstile, `is_spam` status), form versions
+(`form_version_id` on submissions), file upload (separate multipart), durable (DB-backed) webhook queue, data retention period,
+OAuth 2.1 for the claude.ai connector, GIN index on the `submissions.data` column.

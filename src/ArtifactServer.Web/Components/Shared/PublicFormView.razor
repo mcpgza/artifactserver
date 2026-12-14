@@ -1,0 +1,27 @@
+@* Public form page body shared by /f/{slug} (Fill) and /embed/{slug} (Embed). *@
+
+@if (Form is null)
+{
+    <PageTitle>Not found</PageTitle>
+    <div class="notice">
+        <h1>Form not found</h1>
+        <p>Check the link.</p>
+    </div>
+}
+else if (!Form.IsOpen)
+{
+    <PageTitle>@Form.Title</PageTitle>
+    <div class="notice">
+        <h1>@Form.Title</h1>
+        <p>This form is not accepting responses at the moment.</p>
+    </div>
+}
+else
+{
+    <PageTitle>@Form.Title</PageTitle>
+    <FormFrame Html="@Form.Html" Slug="@Form.Slug" Title="@Form.Title" Latest="@Form.Latest" />
+}
+
+@code {
+    [Parameter] public PublicFormDto? Form { get; set; }
+}

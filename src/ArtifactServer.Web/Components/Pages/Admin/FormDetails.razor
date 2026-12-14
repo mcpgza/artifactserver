@@ -1,0 +1,206 @@
+@page "/admin/forms/{Id:guid}"
+@attribute [Authorize(Policy = AuthConstants.AdminPolicy)]
+@rendermode InteractiveServer
+@inject ScopedRunner Runner
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>@(_form?.Title ?? "Form")</PageTitle>
+
+@if (_notFound)
+{
+    <h1>Form not found</h1>
+}
+else if (_form is null)
+{
+    <p class="muted">Loading…</p>
+}
+else
+{
+    <div class="toolbar">
+        <h1>@_form.Title</h1>
+        <span class="badge @(_form.IsOpen ? "ok" : "off")">@(_form.IsOpen ? "Open" : "Closed")</span>
+    </div>
+
+    <div class="card">
+        <dl class="meta">
+            <dt>Fill link</dt>
+            <dd><a href="@_form.FillUrl" target="_blank" rel="noopener">@_form.FillUrl</a></dd>
+            <dt>Id</dt><dd><code>@_form.Id</code></dd>
+            <dt>Slug</dt><dd><code>@_form.Slug</code></dd>
+            @if (!string.IsNullOrEmpty(_form.Description))
+            {
+                <dt>Description</dt><dd>@_form.Description</dd>
+            }
+            <dt>Latest submission</dt>
+            <dd>@(_form.ShareLatestSubmission ? "Shared with the form (anyone with the link can see it)" : "Not shared")</dd>
+            <dt>Modified</dt><dd>@_form.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</dd>
+        </dl>
+        <div class="actions">
+            <button @onclick="ToggleOpenAsync">@(_form.IsOpen ? "Close" : "Open")</button>
+            <button @onclick="ToggleShareLatestAsync">@(_form.ShareLatestSubmission ? "Hide latest submission" : "Share latest submission")</button>
+            <a class="button" href="api/forms/@_form.Id/submissions.csv" target="_blank">CSV export</a>
+            <button @onclick="() => _tab = Tab.Edit">Edit HTML</button>
+            <button class="danger" @onclick="DeleteFormAsync">Delete</button>
+        </div>
+        @if (_error is not null) { <p class="error">@_error</p> }
+    </div>
+
+    <nav class="tabs">
+        <button class="@(_tab == Tab.Submissions ? "active" : "")" @onclick="() => _tab = Tab.Submissions">Responses (@_total)</button>
+        <button class="@(_tab == Tab.Fields ? "active" : "")" @onclick="() => _tab = Tab.Fields">Fields (@_form.Fields.Count)</button>
+        <button class="@(_tab == Tab.Preview ? "active" : "")" @onclick="() => _tab = Tab.Preview">Preview</button>
+        <button class="@(_tab == Tab.Edit ? "active" : "")" @onclick="() => _tab = Tab.Edit">HTML</button>
+    </nav>
+
+    @switch (_tab)
+    {
+        case Tab.Submissions:
+            @if (_submissions.Count == 0)
+            {
+                <p class="muted">No responses yet.</p>
+            }
+            else
+            {
+                <div class="scroll-x">
+                    <table class="grid">
+                        <thead>
+                            <tr>
+                                <th>Submitted</th>
+                                @foreach (var c in _columns) { <th title="@c">@LabelOf(c)</th> }
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var s in _submissions)
+                            {
+                                <tr>
+                                    <td class="nowrap">@s.SubmittedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</td>
+                                    @foreach (var c in _columns)
+                                    {
+                                        <td>@(s.Data.TryGetValue(c, out var v) ? string.Join("; ", v) : "")</td>
+                                    }
+                                    <td><button class="link danger" @onclick="() => DeleteSubmissionAsync(s.Id)">delete</button></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                @if (_submissions.Count < _total)
+                {
+                    <button @onclick="LoadMoreAsync">Load more responses</button>
+                }
+            }
+            break;
+        case Tab.Fields:
+            <FieldTable Fields="_form.Fields" />
+            break;
+        case Tab.Preview:
+            <FormFrame Html="@(_form.Html ?? string.Empty)" Slug="@_form.Slug" Title="@_form.Title" Preview="true" />
+            break;
+        case Tab.Edit:
+            <div class="card">
+                <p class="muted">Replacing the HTML keeps the existing responses; the field list is detected again.</p>
+                <label for="title">Title</label>
+                <input id="title" @bind="_editTitle" maxlength="200" />
+                <label for="html">HTML</label>
+                <textarea id="html" class="code" rows="24" @bind="_editHtml"></textarea>
+                <button class="primary" @onclick="SaveEditAsync">Save</button>
+            </div>
+            break;
+    }
+}
+
+@code {
+    private enum Tab { Submissions, Fields, Preview, Edit }
+    private const int PageSize = 100;
+
+    [Parameter] public Guid Id { get; set; }
+
+    private FormDetailsDto? _form;
+    private bool _notFound;
+    private string? _error;
+    private Tab _tab = Tab.Submissions;
+    private List<SubmissionDto> _submissions = [];
+    private IReadOnlyList<string> _columns = [];
+    private int _total;
+    private string _editTitle = "";
+    private string _editHtml = "";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try
+        {
+            await LoadFormAsync();
+            _submissions = [];
+            await LoadMoreAsync();
+        }
+        catch (NotFoundException)
+        {
+            _notFound = true;
+        }
+    }
+
+    private async Task LoadFormAsync()
+    {
+        _form = await Runner.Run<FormService, FormDetailsDto>(s => s.GetAsync(Id.ToString(), includeHtml: true));
+        _editTitle = _form.Title;
+        _editHtml = _form.Html ?? "";
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        var page = await Runner.Run<SubmissionService, PagedResult<SubmissionDto>>(s =>
+            s.ListAsync(Id.ToString(), offset: _submissions.Count, limit: PageSize));
+        _submissions.AddRange(page.Items);
+        _total = page.Total;
+        _columns = SubmissionService.OrderedColumns(_form!.Fields.Select(f => f.Name), _submissions.Select(s => s.Data.Keys));
+    }
+
+    private string LabelOf(string column) => _form?.Fields.FirstOrDefault(f => f.Name == column)?.Label ?? column;
+
+    private async Task ToggleOpenAsync()
+    {
+        await Runner.Run<FormService, FormDetailsDto>(s => s.UpdateAsync(Id.ToString(), new UpdateFormRequest(IsOpen: !_form!.IsOpen)));
+        await LoadFormAsync();
+    }
+
+    private async Task ToggleShareLatestAsync()
+    {
+        await Runner.Run<FormService, FormDetailsDto>(s =>
+            s.UpdateAsync(Id.ToString(), new UpdateFormRequest(ShareLatestSubmission: !_form!.ShareLatestSubmission)));
+        await LoadFormAsync();
+    }
+
+    private async Task SaveEditAsync()
+    {
+        _error = null;
+        try
+        {
+            await Runner.Run<FormService, FormDetailsDto>(s =>
+                s.UpdateAsync(Id.ToString(), new UpdateFormRequest(Title: _editTitle, Html: _editHtml)));
+            await LoadFormAsync();
+            _tab = Tab.Preview;
+        }
+        catch (ValidationException ex)
+        {
+            _error = string.Join(" ", ex.Errors.SelectMany(e => e.Value));
+        }
+    }
+
+    private async Task DeleteFormAsync()
+    {
+        if (!await JS.InvokeAsync<bool>("confirm", $"Delete the form \"{_form!.Title}\" and all {_total} responses? This cannot be undone."))
+            return;
+        await Runner.Run<FormService>(s => s.DeleteAsync(Id.ToString()));
+        Nav.NavigateTo("admin");
+    }
+
+    private async Task DeleteSubmissionAsync(Guid submissionId)
+    {
+        if (!await JS.InvokeAsync<bool>("confirm", "Delete this response? This cannot be undone.")) return;
+        await Runner.Run<SubmissionService>(s => s.DeleteAsync(submissionId));
+        _submissions.RemoveAll(s => s.Id == submissionId);
+        _total--;
+    }
+}

@@ -1,0 +1,59 @@
+@page "/login"
+@using System.Security.Claims
+@using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Authentication.Cookies
+@inject ApiKeyValidator Validator
+@inject NavigationManager Nav
+
+<PageTitle>Sign in</PageTitle>
+
+<div class="card narrow">
+    <h1>Sign in</h1>
+    <p class="muted">Enter an API key (ArtifactServer:ApiKeys) to access the admin interface.</p>
+    <EditForm Model="Input" method="post" action="@ActionUrl" OnSubmit="SignInAsync" FormName="login">
+        <label for="apikey">API key</label>
+        <InputText id="apikey" type="password" @bind-Value="Input!.ApiKey" autocomplete="current-password" />
+        @if (_error is not null)
+        {
+            <p class="error">@_error</p>
+        }
+        <button type="submit" class="primary">Sign in</button>
+    </EditForm>
+</div>
+
+@code {
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    [SupplyParameterFromForm] private LoginInput? Input { get; set; }
+    [SupplyParameterFromQuery] private string? ReturnUrl { get; set; }
+
+    private string? _error;
+
+    // Keep ReturnUrl on the POST, otherwise the form posts to bare /login and the target page is lost.
+    private string ActionUrl => string.IsNullOrEmpty(ReturnUrl) ? "login" : $"login?ReturnUrl={Uri.EscapeDataString(ReturnUrl)}";
+
+    protected override void OnInitialized() => Input ??= new();
+
+    private async Task SignInAsync()
+    {
+        if (!Validator.IsValid(Input!.ApiKey))
+        {
+            _error = Validator.HasKeys ? "Invalid API key." : "No API key is configured on the server.";
+            return;
+        }
+
+        var identity = new ClaimsIdentity(
+            [new Claim(ClaimTypes.Name, "admin"), new Claim(ClaimTypes.Role, "admin")],
+            CookieAuthenticationDefaults.AuthenticationScheme);
+        await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
+
+        // Only local paths, to prevent open redirects.
+        var target = !string.IsNullOrEmpty(ReturnUrl) && Uri.IsWellFormedUriString(ReturnUrl, UriKind.Relative) && !ReturnUrl.StartsWith("//")
+            && !ReturnUrl.StartsWith("/\\") ? ReturnUrl.TrimStart('/') : "admin";
+        Nav.NavigateTo(target, forceLoad: true);
+    }
+
+    private sealed class LoginInput
+    {
+        public string? ApiKey { get; set; }
+    }
+}
