@@ -34,7 +34,7 @@ public sealed class FormService(
         LatestSubmissionDto? latest = null;
         if (form.ShareLatestSubmission && form.IsOpen && await forms.GetLatestSubmissionAsync(form.Id, ct) is { } s)
             latest = new LatestSubmissionDto(s.SubmittedAt, s.Data);
-        return new PublicFormDto(form.Slug, form.Title, form.Description, form.IsOpen, form.Html, latest);
+        return new PublicFormDto(form.Slug, form.Title, form.Description, form.IsOpen, form.Html, latest, form.Parameters);
     }
 
     public async Task<FormDetailsDto> CreateAsync(CreateFormRequest request, CancellationToken ct = default)
@@ -43,25 +43,10 @@ public sealed class FormService(
         var title = ValidateTitle(request.Title, errors);
         var description = ValidateDescription(request.Description, errors);
         var analysis = ValidateHtml(request.Html, errors);
-
-        string slug;
-        if (string.IsNullOrWhiteSpace(request.Slug))
-        {
-            do slug = SlugGenerator.FromTitle(title ?? "form");
-            while (await forms.SlugExistsAsync(slug, ct));
-        }
-        else
-        {
-            slug = request.Slug.Trim();
-            if (!SlugGenerator.IsValid(slug))
-                errors["slug"] = [$"Slug may contain only a-z, 0-9 and single dashes, max {Form.MaxSlugLength} characters."];
-            else if (await forms.SlugExistsAsync(slug, ct))
-                errors["slug"] = ["Slug is already in use."];
-        }
-
+        var slug = await ResolveSlugAsync(request.Slug, title, errors, ct);
         if (errors.Count > 0) throw new ValidationException(errors);
 
-        var form = Form.Create(slug, title!, description, request.Html, analysis!.Fields, request.IsOpen, clock.GetUtcNow(),
+        var form = Form.Create(slug!, title!, description, request.Html, analysis!.Fields, request.IsOpen, clock.GetUtcNow(),
             request.ShareLatestSubmission);
         forms.Add(form);
         await forms.SaveChangesAsync(ct);
@@ -76,15 +61,12 @@ public sealed class FormService(
 
         var title = request.Title is null ? null : ValidateTitle(request.Title, errors);
         var description = request.Description is null ? null : ValidateDescription(request.Description, errors);
-        var analysis = request.Html is null ? null : ValidateHtml(request.Html, errors);
+        if (request.Html is not null && form.TemplateId is not null)
+            errors["html"] = [$"This form is an instance of a template (version {form.TemplateVersion}): change the template and " +
+                              "upgrade the form, or detach it from the template before editing its HTML."];
+        var analysis = request.Html is null || form.TemplateId is not null ? null : ValidateHtml(request.Html, errors);
         var slug = request.Slug?.Trim();
-        if (slug is not null && slug != form.Slug)
-        {
-            if (!SlugGenerator.IsValid(slug))
-                errors["slug"] = [$"Slug may contain only a-z, 0-9 and single dashes, max {Form.MaxSlugLength} characters."];
-            else if (await forms.SlugExistsAsync(slug, ct))
-                errors["slug"] = ["Slug is already in use."];
-        }
+        if (slug is not null && slug != form.Slug) slug = await ResolveSlugAsync(slug, null, errors, ct);
         if (errors.Count > 0) throw new ValidationException(errors);
 
         if (slug is not null && slug != form.Slug) form.ChangeSlug(slug, now);
@@ -116,7 +98,7 @@ public sealed class FormService(
         return form ?? throw new NotFoundException($"Form '{idOrSlug}' was not found.");
     }
 
-    private static string? ValidateTitle(string? title, Dictionary<string, string[]> errors)
+    internal static string? ValidateTitle(string? title, Dictionary<string, string[]> errors)
     {
         var t = title?.Trim();
         if (string.IsNullOrEmpty(t)) { errors["title"] = ["Title is required."]; return null; }
@@ -124,7 +106,7 @@ public sealed class FormService(
         return t;
     }
 
-    private static string? ValidateDescription(string? description, Dictionary<string, string[]> errors)
+    internal static string? ValidateDescription(string? description, Dictionary<string, string[]> errors)
     {
         var d = description?.Trim();
         if (string.IsNullOrEmpty(d)) return null;
@@ -132,7 +114,7 @@ public sealed class FormService(
         return d;
     }
 
-    private FormHtmlAnalysis? ValidateHtml(string? html, Dictionary<string, string[]> errors)
+    internal FormHtmlAnalysis? ValidateHtml(string? html, Dictionary<string, string[]> errors)
     {
         if (string.IsNullOrWhiteSpace(html)) { errors["html"] = ["HTML is required."]; return null; }
         if (html.Length > _options.MaxFormHtmlLength) { errors["html"] = [$"HTML is longer than {_options.MaxFormHtmlLength} characters."]; return null; }
@@ -141,10 +123,29 @@ public sealed class FormService(
         return analysis;
     }
 
+    /// <summary>A free form slug: the requested one (validated) or one generated from the title.</summary>
+    internal async Task<string?> ResolveSlugAsync(string? requested, string? title, Dictionary<string, string[]> errors, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(requested))
+        {
+            string slug;
+            do slug = SlugGenerator.FromTitle(title ?? "form");
+            while (await forms.SlugExistsAsync(slug, ct));
+            return slug;
+        }
+        var s = requested.Trim();
+        if (!SlugGenerator.IsValid(s))
+            errors["slug"] = [$"Slug may contain only a-z, 0-9 and single dashes, max {Form.MaxSlugLength} characters."];
+        else if (await forms.SlugExistsAsync(s, ct))
+            errors["slug"] = ["Slug is already in use."];
+        return s;
+    }
+
     private FormSummaryDto ToSummary(Form f, int count) =>
-        new(f.Id, f.Slug, f.Title, f.Description, f.IsOpen, f.CreatedAt, f.UpdatedAt, count, urls.FillUrl(f.Slug));
+        new(f.Id, f.Slug, f.Title, f.Description, f.IsOpen, f.CreatedAt, f.UpdatedAt, count, urls.FillUrl(f.Slug),
+            f.TemplateId, f.TemplateVersion);
 
     private FormDetailsDto ToDetails(Form f, int count, bool includeHtml) =>
         new(f.Id, f.Slug, f.Title, f.Description, f.IsOpen, f.CreatedAt, f.UpdatedAt, count, urls.FillUrl(f.Slug),
-            f.Fields, includeHtml ? f.Html : null, f.ShareLatestSubmission);
+            f.Fields, includeHtml ? f.Html : null, f.ShareLatestSubmission, f.TemplateId, f.TemplateVersion, f.Parameters);
 }

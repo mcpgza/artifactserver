@@ -1,6 +1,7 @@
 using System.Text.Json;
 using ArtifactServer.Domain.Forms;
 using ArtifactServer.Domain.Locks;
+using ArtifactServer.Domain.Templates;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
@@ -14,6 +15,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<Form> Forms => Set<Form>();
     public DbSet<Submission> Submissions => Set<Submission>();
     public DbSet<ResourceLock> ResourceLocks => Set<ResourceLock>();
+    public DbSet<FormTemplate> Templates => Set<FormTemplate>();
+    public DbSet<FormTemplateVersion> TemplateVersions => Set<FormTemplateVersion>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -33,6 +36,45 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
             e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
             e.Property(x => x.Fields).HasColumnName("fields").HasColumnType("jsonb")
                 .HasConversion(JsonConverter<List<FormField>>(), JsonComparer<List<FormField>>());
+            e.Property(x => x.TemplateId).HasColumnName("template_id");
+            e.Property(x => x.TemplateVersion).HasColumnName("template_version");
+            e.Property(x => x.Parameters).HasColumnName("parameters").HasColumnType("jsonb").HasDefaultValueSql("'{}'::jsonb")
+                .HasConversion(JsonConverter<Dictionary<string, string>>(), JsonComparer<Dictionary<string, string>>());
+            e.HasIndex(x => x.TemplateId);
+            // The service detaches instances before deleting a template; SetNull is the safety net.
+            e.HasOne<FormTemplate>().WithMany().HasForeignKey(x => x.TemplateId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        b.Entity<FormTemplate>(e =>
+        {
+            e.ToTable("form_templates");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
+            e.Property(x => x.Slug).HasColumnName("slug").HasMaxLength(FormTemplate.MaxSlugLength).IsRequired();
+            e.HasIndex(x => x.Slug).IsUnique();
+            e.Property(x => x.Title).HasColumnName("title").HasMaxLength(FormTemplate.MaxTitleLength).IsRequired();
+            e.Property(x => x.Description).HasColumnName("description").HasMaxLength(FormTemplate.MaxDescriptionLength);
+            e.Property(x => x.LatestVersion).HasColumnName("latest_version");
+            e.Property(x => x.CreatedAt).HasColumnName("created_at");
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+        });
+
+        b.Entity<FormTemplateVersion>(e =>
+        {
+            e.ToTable("form_template_versions");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id");
+            e.Property(x => x.TemplateId).HasColumnName("template_id");
+            e.Property(x => x.Number).HasColumnName("number");
+            e.HasIndex(x => new { x.TemplateId, x.Number }).IsUnique();
+            e.Property(x => x.Html).HasColumnName("html").IsRequired();
+            e.Property(x => x.Parameters).HasColumnName("parameters").HasColumnType("jsonb")
+                .HasConversion(JsonConverter<List<TemplateParameter>>(), JsonComparer<List<TemplateParameter>>());
+            e.Property(x => x.Fields).HasColumnName("fields").HasColumnType("jsonb")
+                .HasConversion(JsonConverter<List<FormField>>(), JsonComparer<List<FormField>>());
+            e.Property(x => x.ChangeNote).HasColumnName("change_note").HasMaxLength(FormTemplateVersion.MaxChangeNoteLength);
+            e.Property(x => x.CreatedAt).HasColumnName("created_at");
+            e.HasOne<FormTemplate>().WithMany().HasForeignKey(x => x.TemplateId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<Submission>(e =>

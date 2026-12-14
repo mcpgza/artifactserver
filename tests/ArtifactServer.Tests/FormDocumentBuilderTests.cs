@@ -61,8 +61,9 @@ public class FormDocumentBuilderLatestTests
     public void Latest_is_null_when_not_shared()
     {
         var result = FormDocumentBuilder.Build("<form></form>");
-        Assert.Contains("latest: null };", result);
+        Assert.Contains("latest: null, params: {} };", result);
         Assert.DoesNotContain("__LATEST__", result);
+        Assert.DoesNotContain("__PARAMS__", result);
     }
 
     [Fact]
@@ -73,8 +74,8 @@ public class FormDocumentBuilderLatestTests
         var result = FormDocumentBuilder.Build("<form></form>", latest: latest);
         // The default encoder escapes " inside string values as \u0022; JSON.parse restores it.
         var start = result.IndexOf("latest: ", StringComparison.Ordinal);
-        var end = result.IndexOf(" };", start, StringComparison.Ordinal) + 3;
-        Assert.Equal(@"latest: {""submittedAt"":""2026-12-09T10:00:00+00:00"",""data"":{""board"":[""{\u0022tasks\u0022:[]}""],""tags"":[""a"",""b""]}} };", result[start..end]);
+        var end = result.IndexOf(", params: ", start, StringComparison.Ordinal);
+        Assert.Equal(@"latest: {""submittedAt"":""2026-12-09T10:00:00+00:00"",""data"":{""board"":[""{\u0022tasks\u0022:[]}""],""tags"":[""a"",""b""]}}", result[start..end]);
     }
 
     [Fact]
@@ -88,5 +89,16 @@ public class FormDocumentBuilderLatestTests
         Assert.DoesNotContain("<script>alert", result);
         Assert.Contains(@"\u003C/script\u003E\u003Cscript\u003Ealert(1)", result);
         Assert.Contains(@"\u2028\u0026", result);
+    }
+
+    [Fact]
+    public void Template_parameters_are_embedded_escaped_and_not_substituted_twice()
+    {
+        var latest = new LatestSubmissionDto(DateTimeOffset.UnixEpoch, new Dictionary<string, string[]> { ["x"] = ["__PARAMS__"] });
+        var result = FormDocumentBuilder.Build("<form></form>", latest: latest,
+            parameters: new Dictionary<string, string> { ["title"] = "</script>\"x\"" });
+
+        Assert.Contains(@"params: {""title"":""\u003C/script\u003E\u0022x\u0022""} };", result);
+        Assert.Contains(@"""x"":[""__PARAMS__""]", result);
     }
 }

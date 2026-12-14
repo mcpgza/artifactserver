@@ -1,0 +1,53 @@
+@* One input per template parameter. Values are stored in the given dictionary (booleans as "true"/"false");
+   a missing or empty value means the parameter's default. *@
+
+@if (Parameters.Count == 0)
+{
+    <p class="muted">This version has no parameters.</p>
+}
+else
+{
+    @foreach (var p in Parameters)
+    {
+        var id = $"param-{IdPrefix}-{p.Name}";
+        var label = p.Label ?? p.Name;
+        @if (p.Type == TemplateParameterTypes.Boolean)
+        {
+            <label class="check" for="@id">
+                <input id="@id" type="checkbox" checked="@IsChecked(p)" @onchange="e => SetFlag(p, e.Value is true)" />
+                @label @if (p.Required) { <span class="required" title="Required">*</span> }
+            </label>
+        }
+        else
+        {
+            <label for="@id">@label @if (p.Required) { <span class="required" title="Required">*</span> }</label>
+            <input id="@id" type="@(p.Type == TemplateParameterTypes.Number ? "number" : "text")"
+                   step="@(p.Type == TemplateParameterTypes.Number ? "any" : null)"
+                   value="@Get(p)" placeholder="@p.Default" maxlength="@TemplateRenderer.MaxValueLength"
+                   @onchange="e => Set(p, e.Value?.ToString())" />
+        }
+        @if (!string.IsNullOrEmpty(p.Description))
+        {
+            <div class="muted help">@p.Description</div>
+        }
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<TemplateParameter> Parameters { get; set; } = [];
+
+    /// <summary>Values by parameter name; changed in place.</summary>
+    [Parameter, EditorRequired] public Dictionary<string, string?> Values { get; set; } = new();
+
+    /// <summary>Distinguishes element ids when the component is used more than once on a page.</summary>
+    [Parameter] public string IdPrefix { get; set; } = "p";
+
+    private string? Get(TemplateParameter p) => Values.TryGetValue(p.Name, out var v) ? v : null;
+
+    private bool IsChecked(TemplateParameter p) =>
+        string.Equals(string.IsNullOrEmpty(Get(p)) ? p.Default : Get(p), "true", StringComparison.OrdinalIgnoreCase);
+
+    private void Set(TemplateParameter p, string? value) => Values[p.Name] = value;
+
+    private void SetFlag(TemplateParameter p, bool value) => Values[p.Name] = value ? "true" : "false";
+}

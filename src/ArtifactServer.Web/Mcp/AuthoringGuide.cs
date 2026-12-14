@@ -59,6 +59,18 @@ and exposes the submissions through this MCP server and the REST API.
 - The host page receives a bubbling "artifactserver:submitted" event on that element, detail { slug, ok, message }.
 - The form itself needs no changes: it runs in the same sandbox and uses the same bridge as on /f/{slug}.
 
+## Templates (reusable forms)
+- create_template stores reusable form HTML as version 1. The HTML follows every rule above and may contain
+  {{name}} placeholders for declared parameters (name: letters, digits, '_'; type text | number | boolean;
+  optional label, description, default, required).
+- instantiate_template creates a normal form from a version with per-form values: each {{name}} is replaced by the
+  value, HTML-encoded, and the script receives all values as strings in window.ArtifactServer.params
+  ({ name: "value" }; {} on forms not created from a template). Use placeholders in element text and quoted
+  attribute values only; in <script> read window.ArtifactServer.params (booleans arrive as "true"/"false").
+- update_template with html and/or parameters adds a new immutable version. Existing forms keep their version until
+  upgrade_form; upgrade_form can also change only the values. A form created from a template cannot get new HTML
+  through update_form; use detach_form first if it should diverge from the template.
+
 ## Limits
 - Max HTML size: {MaxHtml} characters. Max submission body: {MaxBody} bytes. Max {MaxFields} field names per submission.
 - Public submissions are rate limited to {PerMinute} per minute per client IP.

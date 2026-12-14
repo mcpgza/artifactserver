@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ArtifactServer.Application.Forms;
 
@@ -19,6 +20,7 @@ public static class FormDocumentBuilder
     //  - File inputs are recorded as "name (size bytes, type)"; file contents are not uploaded.
     //  - window.ArtifactServer.latest is { submittedAt, data } of the latest submission when the form shares it
     //    (Form.ShareLatestSubmission), otherwise null.
+    //  - window.ArtifactServer.params is { name: value } of a form created from a template (string values), otherwise {}.
     private const string BridgeScript = """
 <script data-artifactserver-bridge>
 (function () {
@@ -54,7 +56,7 @@ public static class FormDocumentBuilder
     post({ type: P + 'submit', fields: fields });
     return true;
   }
-  window.ArtifactServer = { submit: function (data) { return send(normalize(data)); }, latest: __LATEST__ };
+  window.ArtifactServer = { submit: function (data) { return send(normalize(data)); }, latest: __LATEST__, params: __PARAMS__ };
   window.addEventListener('submit', function (e) {
     var form = e.target;
     if (!(form instanceof HTMLFormElement) || form.getAttribute('data-artifactserver') === 'manual') return;
@@ -102,11 +104,12 @@ public static class FormDocumentBuilder
     /// fetch/XHR/WebSocket/beacon requests (connect-src), so form code cannot send answers to third-party servers that way.
     /// It does not cover every channel (e.g. image URLs), so only host forms from trusted sources.
     /// </summary>
-    public static string Build(string html, bool allowNetwork = false, LatestSubmissionDto? latest = null)
+    public static string Build(string html, bool allowNetwork = false, LatestSubmissionDto? latest = null,
+        IReadOnlyDictionary<string, string>? parameters = null)
     {
         var policy = allowNetwork ? "form-action 'none'" : "form-action 'none'; connect-src 'none'";
         var prelude = $"<meta http-equiv=\"Content-Security-Policy\" content=\"{policy}\">"
-                      + BridgeScript.Replace("__LATEST__", LatestJson(latest));
+                      + FillBridge(latest, parameters);
         // Insert as early as possible so the submit listener is registered before the form's own scripts run.
         var head = EndOfOpeningTag(html, "head");
         if (head >= 0) return html.Insert(head, prelude);
@@ -116,7 +119,16 @@ public static class FormDocumentBuilder
     }
 
     /// <summary>
-    /// JSON literal for the bridge script. The default System.Text.Json encoder escapes &lt;, &gt;, &amp;, quotes and
+    /// Bridge script with its data. Both markers are replaced in one pass, so a value that happens to contain the other
+    /// marker text is never substituted again.
+    /// </summary>
+    private static string FillBridge(LatestSubmissionDto? latest, IReadOnlyDictionary<string, string>? parameters) =>
+        Regex.Replace(BridgeScript, "__LATEST__|__PARAMS__", m => m.Value == "__LATEST__"
+            ? LatestJson(latest)
+            : JsonSerializer.Serialize(parameters ?? new Dictionary<string, string>()));
+
+    /// <summary>
+    /// JSON literal for the bridge script (parameters are serialized the same way). The default System.Text.Json encoder escapes &lt;, &gt;, &amp;, quotes and
     /// non-ASCII characters as \uXXXX, so respondent text cannot close the script element ("&lt;/script&gt;").
     /// </summary>
     private static string LatestJson(LatestSubmissionDto? latest) => latest is null

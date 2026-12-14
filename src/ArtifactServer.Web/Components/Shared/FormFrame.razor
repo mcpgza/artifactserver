@@ -9,7 +9,7 @@
         referrerpolicy="no-referrer"
         data-artifactserver-slug="@Slug"
         data-artifactserver-preview="@(Preview ? "true" : "false")"
-        srcdoc="@FormDocumentBuilder.Build(Html, Options.Value.AllowFormNetworkAccess, Latest)"></iframe>
+        srcdoc="@FormDocumentBuilder.Build(Html, Options.Value.AllowFormNetworkAccess, Latest, Parameters)"></iframe>
 
 @code {
     [Parameter, EditorRequired] public string Html { get; set; } = "";
@@ -18,4 +18,6 @@
     [Parameter] public bool Preview { get; set; }
     /// <summary>Latest submission handed to the form script (window.ArtifactServer.latest); null for none.</summary>
     [Parameter] public LatestSubmissionDto? Latest { get; set; }
+    /// <summary>Template parameter values handed to the form script (window.ArtifactServer.params).</summary>
+    [Parameter] public IReadOnlyDictionary<string, string>? Parameters { get; set; }
 }

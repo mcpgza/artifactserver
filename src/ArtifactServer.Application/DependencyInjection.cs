@@ -1,6 +1,7 @@
 using ArtifactServer.Application.Forms;
 using ArtifactServer.Application.Locks;
 using ArtifactServer.Application.Submissions;
+using ArtifactServer.Application.Templates;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace ArtifactServer.Application;
@@ -11,6 +12,7 @@ public static class DependencyInjection
     {
         services.AddSingleton(TimeProvider.System);
         services.AddScoped<FormService>();
+        services.AddScoped<TemplateService>();
         services.AddScoped<SubmissionService>();
         services.AddScoped<LockService>();
         return services;

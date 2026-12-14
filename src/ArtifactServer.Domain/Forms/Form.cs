@@ -24,6 +24,18 @@ public sealed class Form
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset UpdatedAt { get; private set; }
 
+    /// <summary>Template this form was created from; null for a standalone form or after detaching.</summary>
+    public Guid? TemplateId { get; private set; }
+
+    /// <summary>Template version the HTML was rendered from; set together with <see cref="TemplateId"/>.</summary>
+    public int? TemplateVersion { get; private set; }
+
+    /// <summary>
+    /// Parameter values of a template instance (all declared parameters, resolved), handed to the form script as
+    /// window.ArtifactServer.params. Kept after detaching, because the HTML's script may still read them.
+    /// </summary>
+    public Dictionary<string, string> Parameters { get; private set; } = [];
+
     public static Form Create(string slug, string title, string? description, string html,
         IEnumerable<FormField> fields, bool isOpen, DateTimeOffset now, bool shareLatestSubmission = false) => new()
     {
@@ -49,6 +61,24 @@ public sealed class Form
     {
         Html = html;
         Fields = fields.ToList();
+        UpdatedAt = now;
+    }
+
+    /// <summary>Links the form to a template version and sets the HTML rendered from it with these parameter values.</summary>
+    public void ApplyTemplate(Guid templateId, int version, IReadOnlyDictionary<string, string> parameters, string html,
+        IEnumerable<FormField> fields, DateTimeOffset now)
+    {
+        TemplateId = templateId;
+        TemplateVersion = version;
+        Parameters = new Dictionary<string, string>(parameters);
+        ReplaceHtml(html, fields, now);
+    }
+
+    /// <summary>Turns an instance into a standalone form: HTML and parameter values stay, the template link goes.</summary>
+    public void DetachFromTemplate(DateTimeOffset now)
+    {
+        TemplateId = null;
+        TemplateVersion = null;
         UpdatedAt = now;
     }
 }

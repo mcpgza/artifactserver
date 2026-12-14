@@ -1,0 +1,94 @@
+@page "/admin/templates/new"
+@attribute [Authorize(Policy = AuthConstants.AdminPolicy)]
+@rendermode InteractiveServer
+@inject ScopedRunner Runner
+@inject NavigationManager Nav
+
+<PageTitle>New template</PageTitle>
+
+<h1>New template</h1>
+
+<div class="two-col">
+    <div class="card">
+        <label for="title">Title</label>
+        <input id="title" @bind="_title" maxlength="200" />
+
+        <label for="slug">Slug (optional)</label>
+        <input id="slug" @bind="_slug" placeholder="automatic: title + random suffix" maxlength="80" />
+
+        <label for="desc">Description (optional)</label>
+        <textarea id="desc" rows="2" @bind="_description" maxlength="2000"></textarea>
+
+        <label for="file">Upload an HTML file</label>
+        <InputFile id="file" accept=".html,.htm,text/html" OnChange="LoadFileAsync" />
+
+        <label for="html">or paste the HTML (use <code>{{name}}</code> placeholders for parameters)</label>
+        <textarea id="html" class="code" rows="16" @bind="_html" @bind:event="oninput"></textarea>
+
+        <h2>Parameters</h2>
+        <ParameterEditor Rows="_rows" OnChanged="StateHasChanged" />
+
+        <label for="note">Change note (optional)</label>
+        <input id="note" @bind="_changeNote" maxlength="500" />
+
+        @if (_errors.Count > 0)
+        {
+            <ul class="error">
+                @foreach (var e in _errors) { <li>@e</li> }
+            </ul>
+        }
+        <button class="primary" disabled="@_saving" @onclick="SaveAsync">Save template</button>
+    </div>
+
+    <div>
+        <TemplatePreview Html="@_html" Parameters="@TemplateUi.ToParameters(_rows)" />
+    </div>
+</div>
+
+@code {
+    private const long MaxUploadBytes = 2_000_000;
+
+    private string _html = "";
+    private string _title = "";
+    private string? _slug;
+    private string? _description;
+    private string? _changeNote;
+    private readonly List<ParameterRow> _rows = [];
+    private bool _saving;
+    private List<string> _errors = [];
+
+    private async Task LoadFileAsync(InputFileChangeEventArgs e)
+    {
+        _errors.Clear();
+        try
+        {
+            await using var stream = e.File.OpenReadStream(MaxUploadBytes);
+            using var reader = new StreamReader(stream);
+            _html = await reader.ReadToEndAsync();
+        }
+        catch (IOException)
+        {
+            _errors.Add($"The file is larger than {MaxUploadBytes:N0} bytes.");
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        _errors.Clear();
+        _saving = true;
+        try
+        {
+            var request = new CreateTemplateRequest(_title, _html, TemplateUi.ToParameters(_rows), _slug, _description, _changeNote);
+            var created = await Runner.Run<TemplateService, TemplateDetailsDto>(s => s.CreateAsync(request));
+            Nav.NavigateTo($"admin/templates/{created.Id}");
+        }
+        catch (ValidationException ex)
+        {
+            _errors = TemplateUi.Errors(ex);
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}

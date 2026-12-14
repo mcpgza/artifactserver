@@ -1,0 +1,36 @@
+@* Placeholders found in template HTML and a preview with the parameters' default values filled in. *@
+
+@if (!string.IsNullOrWhiteSpace(Html))
+{
+    var placeholders = TemplateRenderer.Placeholders(Html);
+    var declared = Parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+    var undeclared = placeholders.Where(n => !declared.Contains(n)).ToList();
+
+    <div class="card">
+        <h2>Placeholders (@placeholders.Count)</h2>
+        @if (placeholders.Count == 0)
+        {
+            <p class="muted">No <code>{{name}}</code> placeholders in the HTML.</p>
+        }
+        else
+        {
+            <p>@foreach (var n in placeholders) { <code class="chip">{{@n}}</code> }</p>
+        }
+        @if (undeclared.Count > 0)
+        {
+            <p class="error">
+                No parameter is declared for: @string.Join(", ", undeclared). These placeholders stay as literal text
+                (names are case-sensitive).
+            </p>
+        }
+    </div>
+
+    <h2>Preview</h2>
+    <p class="muted">Placeholders show the parameters' default values; placeholders without a default stay as they are.</p>
+    <FormFrame Html="@TemplateService.PreviewHtml(Html, Parameters)" Slug="preview" Preview="true" Parameters="@TemplateService.DefaultValues(Parameters)" />
+}
+
+@code {
+    [Parameter, EditorRequired] public string Html { get; set; } = "";
+    [Parameter, EditorRequired] public IReadOnlyList<TemplateParameter> Parameters { get; set; } = [];
+}

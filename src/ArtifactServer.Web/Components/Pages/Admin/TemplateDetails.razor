@@ -1,0 +1,403 @@
+@page "/admin/templates/{Id:guid}"
+@attribute [Authorize(Policy = AuthConstants.AdminPolicy)]
+@rendermode InteractiveServer
+@inject ScopedRunner Runner
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>@(_t?.Title ?? "Template")</PageTitle>
+
+@if (_notFound)
+{
+    <h1>Template not found</h1>
+}
+else if (_t is null)
+{
+    <p class="muted">Loading…</p>
+}
+else
+{
+    <div class="toolbar">
+        <h1>@_t.Title</h1>
+        <span class="badge version">v@(_t.LatestVersion)</span>
+    </div>
+
+    <div class="card">
+        <dl class="meta">
+            <dt>Slug</dt><dd><code>@_t.Slug</code></dd>
+            <dt>Id</dt><dd><code>@_t.Id</code></dd>
+            @if (!string.IsNullOrEmpty(_t.Description))
+            {
+                <dt>Description</dt><dd>@_t.Description</dd>
+            }
+            <dt>Updated</dt><dd>@_t.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</dd>
+        </dl>
+        <div class="actions">
+            <button class="danger" @onclick="DeleteTemplateAsync">Delete</button>
+        </div>
+    </div>
+
+    <nav class="tabs">
+        <button class="@(_tab == Tab.Versions ? "active" : "")" @onclick="() => _tab = Tab.Versions">Versions (@_t.Versions.Count)</button>
+        <button class="@(_tab == Tab.NewVersion ? "active" : "")" @onclick="() => _tab = Tab.NewVersion">New version</button>
+        <button class="@(_tab == Tab.CreateForm ? "active" : "")" @onclick="() => _tab = Tab.CreateForm">Create form</button>
+        <button class="@(_tab == Tab.Forms ? "active" : "")" @onclick="() => _tab = Tab.Forms">Forms (@_t.Instances.Count)</button>
+    </nav>
+
+    @switch (_tab)
+    {
+        case Tab.Versions:
+            <table class="grid">
+                <thead>
+                    <tr><th>Number</th><th>Created</th><th>Change note</th><th class="num">Forms on it</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var v in _t.Versions)
+                    {
+                        var number = v.Number;
+                        <tr class="clickable @(_selected?.Number == number ? "selected" : "")" @onclick="() => SelectVersionAsync(number)">
+                            <td>v@(number)</td>
+                            <td class="nowrap">@v.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                            <td>@v.ChangeNote</td>
+                            <td class="num">@v.InstanceCount</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+
+            @if (_selected is null)
+            {
+                <p class="muted">Select a version to see its parameters and preview.</p>
+            }
+            else
+            {
+                <h2>Version @_selected.Number: parameters (@_selected.Parameters.Count)</h2>
+                @if (_selected.Parameters.Count == 0)
+                {
+                    <p class="muted">No parameters.</p>
+                }
+                else
+                {
+                    <table class="grid compact">
+                        <thead><tr><th>Name</th><th>Type</th><th>Label</th><th>Default</th><th>Required</th><th>Description</th></tr></thead>
+                        <tbody>
+                            @foreach (var p in _selected.Parameters)
+                            {
+                                <tr>
+                                    <td><code>@p.Name</code></td>
+                                    <td>@p.Type</td>
+                                    <td>@p.Label</td>
+                                    <td>@p.Default</td>
+                                    <td>@(p.Required ? "yes" : "")</td>
+                                    <td>@p.Description</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+                <TemplatePreview Html="@_selected.Html" Parameters="@_selected.Parameters" />
+            }
+            break;
+
+        case Tab.NewVersion:
+            <div class="two-col">
+                <div class="card">
+                    <p class="muted">Saving a change to the HTML or the parameters creates version @(_t.LatestVersion + 1). Existing forms stay on their version until they are upgraded.</p>
+
+                    <label for="new-file">Upload an HTML file</label>
+                    <InputFile id="new-file" accept=".html,.htm,text/html" OnChange="LoadNewFileAsync" />
+
+                    <label for="new-html">or edit the HTML</label>
+                    <textarea id="new-html" class="code" rows="20" @bind="_newHtml" @bind:event="oninput"></textarea>
+
+                    <h2>Parameters</h2>
+                    <ParameterEditor Rows="_newRows" OnChanged="StateHasChanged" />
+
+                    <label for="new-note">Change note (optional)</label>
+                    <input id="new-note" @bind="_newNote" maxlength="500" />
+
+                    @if (_newErrors.Count > 0)
+                    {
+                        <ul class="error">
+                            @foreach (var e in _newErrors) { <li>@e</li> }
+                        </ul>
+                    }
+                    @if (_noChanges)
+                    {
+                        <p class="muted">No changes: no new version was created.</p>
+                    }
+                    <button class="primary" disabled="@_newSaving" @onclick="SaveVersionAsync">Save as version @(_t.LatestVersion + 1)</button>
+                </div>
+                <div>
+                    <TemplatePreview Html="@_newHtml" Parameters="@TemplateUi.ToParameters(_newRows)" />
+                </div>
+            </div>
+            break;
+
+        case Tab.CreateForm:
+            <div class="card">
+                <label for="inst-title">Title</label>
+                <input id="inst-title" @bind="_instTitle" placeholder="@_t.Title" maxlength="200" />
+
+                <label for="inst-slug">Slug (optional)</label>
+                <input id="inst-slug" @bind="_instSlug" placeholder="automatic: title + random suffix" maxlength="80" />
+
+                <label for="inst-desc">Description (optional)</label>
+                <textarea id="inst-desc" rows="2" @bind="_instDesc" maxlength="2000"></textarea>
+
+                <label for="inst-version">Template version</label>
+                <select id="inst-version" value="@_instVersion" @onchange="InstVersionChangedAsync">
+                    @foreach (var v in _t.Versions)
+                    {
+                        <option value="@v.Number">v@(v.Number)@(v.Number == _t.LatestVersion ? " (latest)" : "")</option>
+                    }
+                </select>
+
+                <h2>Parameters</h2>
+                <ParameterInputs Parameters="_instParams" Values="_instValues" IdPrefix="inst" />
+
+                <label class="check"><input type="checkbox" @bind="_instOpen" /> Accept responses immediately</label>
+                <label class="check"><input type="checkbox" @bind="_instShare" /> Give the form its latest submission (resumable state; anyone with the link can see it)</label>
+
+                @if (_instErrors.Count > 0)
+                {
+                    <ul class="error">
+                        @foreach (var e in _instErrors) { <li>@e</li> }
+                    </ul>
+                }
+                <button class="primary" disabled="@_instSaving" @onclick="CreateFormAsync">Create form</button>
+            </div>
+            break;
+
+        case Tab.Forms:
+            @if (_formsErrors.Count > 0)
+            {
+                <ul class="error">
+                    @foreach (var e in _formsErrors) { <li>@e</li> }
+                </ul>
+            }
+            @if (_t.Instances.Count == 0)
+            {
+                <p class="muted">No forms were created from this template yet.</p>
+            }
+            else
+            {
+                <table class="grid">
+                    <thead>
+                        <tr><th>Title</th><th>Slug</th><th>Version</th><th>Status</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var f in _t.Instances)
+                        {
+                            var form = f;
+                            var outdated = f.Version < _t.LatestVersion;
+                            <tr>
+                                <td><a href="admin/forms/@f.Id">@f.Title</a></td>
+                                <td><code>@f.Slug</code></td>
+                                <td>v@(f.Version)@if (outdated) { <span class="muted"> outdated</span> }</td>
+                                <td><span class="badge @(f.IsOpen ? "ok" : "off")">@(f.IsOpen ? "Open" : "Closed")</span></td>
+                                <td>
+                                    @if (outdated)
+                                    {
+                                        <button class="link" disabled="@_upgrading" @onclick="() => UpgradeFormAsync(form)">Upgrade to v@(_t.LatestVersion)</button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            break;
+    }
+}
+
+@code {
+    private enum Tab { Versions, NewVersion, CreateForm, Forms }
+    private const long MaxUploadBytes = 2_000_000;
+
+    [Parameter] public Guid Id { get; set; }
+
+    private TemplateDetailsDto? _t;
+    private bool _notFound;
+    private Tab _tab = Tab.Versions;
+
+    // Versions
+    private TemplateVersionDto? _selected;
+
+    // New version
+    private string _newHtml = "";
+    private List<ParameterRow> _newRows = [];
+    private string? _newNote;
+    private List<string> _newErrors = [];
+    private bool _noChanges;
+    private bool _newSaving;
+
+    // Create form
+    private string? _instTitle;
+    private string? _instSlug;
+    private string? _instDesc;
+    private int _instVersion;
+    private IReadOnlyList<TemplateParameter> _instParams = [];
+    private Dictionary<string, string?> _instValues = new(StringComparer.OrdinalIgnoreCase);
+    private bool _instOpen = true;
+    private bool _instShare;
+    private List<string> _instErrors = [];
+    private bool _instSaving;
+
+    // Forms
+    private List<string> _formsErrors = [];
+    private bool _upgrading;
+
+    private string Key => Id.ToString();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try
+        {
+            await LoadAsync();
+            ResetNewVersion();
+            ResetCreateForm();
+            await SelectVersionAsync(_t!.LatestVersion);
+        }
+        catch (NotFoundException)
+        {
+            _notFound = true;
+        }
+    }
+
+    private async Task LoadAsync() =>
+        _t = await Runner.Run<TemplateService, TemplateDetailsDto>(s => s.GetAsync(Key, includeHtml: true));
+
+    private void ResetNewVersion()
+    {
+        _newHtml = _t!.Html ?? "";
+        _newRows = _t.Parameters.Select(ParameterRow.From).ToList();
+        _newNote = null;
+        _newErrors = [];
+    }
+
+    private void ResetCreateForm()
+    {
+        _instVersion = _t!.LatestVersion;
+        _instParams = _t.Parameters;
+    }
+
+    private async Task SelectVersionAsync(int number)
+    {
+        _selected = await Runner.Run<TemplateService, TemplateVersionDto>(s => s.GetVersionAsync(Key, number));
+    }
+
+    private async Task LoadNewFileAsync(InputFileChangeEventArgs e)
+    {
+        _newErrors.Clear();
+        try
+        {
+            await using var stream = e.File.OpenReadStream(MaxUploadBytes);
+            using var reader = new StreamReader(stream);
+            _newHtml = await reader.ReadToEndAsync();
+        }
+        catch (IOException)
+        {
+            _newErrors.Add($"The file is larger than {MaxUploadBytes:N0} bytes.");
+        }
+    }
+
+    private async Task SaveVersionAsync()
+    {
+        _newErrors.Clear();
+        _noChanges = false;
+        _newSaving = true;
+        try
+        {
+            var before = _t!.LatestVersion;
+            var request = new UpdateTemplateRequest(Html: _newHtml, Parameters: TemplateUi.ToParameters(_newRows), ChangeNote: _newNote);
+            var updated = await Runner.Run<TemplateService, TemplateDetailsDto>(s => s.UpdateAsync(Key, request));
+            if (updated.LatestVersion == before)
+            {
+                _noChanges = true;
+                return;
+            }
+            await LoadAsync();
+            ResetNewVersion();
+            ResetCreateForm();
+            await SelectVersionAsync(_t.LatestVersion);
+            _tab = Tab.Versions;
+        }
+        catch (ValidationException ex)
+        {
+            _newErrors = TemplateUi.Errors(ex);
+        }
+        finally
+        {
+            _newSaving = false;
+        }
+    }
+
+    private async Task InstVersionChangedAsync(ChangeEventArgs e)
+    {
+        if (!int.TryParse(e.Value?.ToString(), out var number)) return;
+        _instVersion = number;
+        _instParams = number == _t!.LatestVersion
+            ? _t.Parameters
+            : (await Runner.Run<TemplateService, TemplateVersionDto>(s => s.GetVersionAsync(Key, number))).Parameters;
+    }
+
+    private async Task CreateFormAsync()
+    {
+        _instErrors.Clear();
+        _instSaving = true;
+        try
+        {
+            var request = new InstantiateTemplateRequest(
+                Title: string.IsNullOrWhiteSpace(_instTitle) ? null : _instTitle,
+                Version: _instVersion,
+                Parameters: TemplateUi.ValuesFor(_instParams, _instValues),
+                Slug: _instSlug,
+                Description: _instDesc,
+                IsOpen: _instOpen,
+                ShareLatestSubmission: _instShare);
+            var created = await Runner.Run<TemplateService, FormDetailsDto>(s => s.InstantiateAsync(Key, request));
+            Nav.NavigateTo($"admin/forms/{created.Id}");
+        }
+        catch (ValidationException ex)
+        {
+            _instErrors = TemplateUi.Errors(ex);
+        }
+        finally
+        {
+            _instSaving = false;
+        }
+    }
+
+    private async Task UpgradeFormAsync(TemplateInstanceDto form)
+    {
+        _formsErrors.Clear();
+        if (!await JS.InvokeAsync<bool>("confirm",
+                $"Upgrade the form \"{form.Title}\" from v{form.Version} to v{_t!.LatestVersion}? Its HTML is rendered again from the template; responses stay."))
+            return;
+        _upgrading = true;
+        try
+        {
+            await Runner.Run<TemplateService, FormDetailsDto>(s => s.UpgradeFormAsync(form.Id.ToString(), new UpgradeFormRequest(null, null)));
+            await LoadAsync();
+        }
+        catch (ValidationException ex)
+        {
+            _formsErrors = TemplateUi.Errors(ex);
+            _formsErrors.Insert(0, $"\"{form.Title}\" was not upgraded:");
+        }
+        finally
+        {
+            _upgrading = false;
+        }
+    }
+
+    private async Task DeleteTemplateAsync()
+    {
+        if (!await JS.InvokeAsync<bool>("confirm",
+                $"Delete the template \"{_t!.Title}\" and all {_t.Versions.Count} versions? Its {_t.Instances.Count} forms stay as standalone forms. This cannot be undone."))
+            return;
+        await Runner.Run<TemplateService>(s => s.DeleteAsync(Key));
+        Nav.NavigateTo("admin/templates");
+    }
+}

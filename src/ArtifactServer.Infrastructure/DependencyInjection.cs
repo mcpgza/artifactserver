@@ -3,6 +3,7 @@ using ArtifactServer.Application.Forms;
 using ArtifactServer.Application.Locks;
 using ArtifactServer.Application.Notifications;
 using ArtifactServer.Application.Submissions;
+using ArtifactServer.Application.Templates;
 using ArtifactServer.Infrastructure.Html;
 using ArtifactServer.Infrastructure.Persistence;
 using ArtifactServer.Infrastructure.Webhooks;
@@ -25,6 +26,7 @@ public static class DependencyInjection
 
         services.AddDbContext<AppDbContext>(o => o.UseNpgsql(connectionString));
         services.AddScoped<IFormRepository, FormRepository>();
+        services.AddScoped<ITemplateRepository, TemplateRepository>();
         services.AddScoped<ISubmissionRepository, SubmissionRepository>();
         services.AddScoped<ILockRepository, LockRepository>();
         services.AddSingleton<IFormHtmlAnalyzer, AngleSharpFormHtmlAnalyzer>();

@@ -32,6 +32,31 @@ else
             {
                 <dt>Description</dt><dd>@_form.Description</dd>
             }
+            @if (_form.TemplateId is { } templateId)
+            {
+                <dt>Template</dt>
+                <dd>
+                    <a href="admin/templates/@templateId">@(_template?.Title ?? "template")</a> v@(_form.TemplateVersion)
+                    @if (_template is not null && _template.LatestVersion > _form.TemplateVersion)
+                    {
+                        <span class="muted">(v@(_template.LatestVersion) available)</span>
+                    }
+                </dd>
+                <dt>Parameters</dt>
+                <dd>
+                    @if (_form.Parameters is null || _form.Parameters.Count == 0)
+                    {
+                        <span class="muted">none</span>
+                    }
+                    else
+                    {
+                        @foreach (var (name, value) in _form.Parameters)
+                        {
+                            <div><code>@name</code> = @value</div>
+                        }
+                    }
+                </dd>
+            }
             <dt>Latest submission</dt>
             <dd>@(_form.ShareLatestSubmission ? "Shared with the form (anyone with the link can see it)" : "Not shared")</dd>
             <dt>Modified</dt><dd>@_form.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</dd>
@@ -40,7 +65,10 @@ else
             <button @onclick="ToggleOpenAsync">@(_form.IsOpen ? "Close" : "Open")</button>
             <button @onclick="ToggleShareLatestAsync">@(_form.ShareLatestSubmission ? "Hide latest submission" : "Share latest submission")</button>
             <a class="button" href="api/forms/@_form.Id/submissions.csv" target="_blank">CSV export</a>
-            <button @onclick="() => _tab = Tab.Edit">Edit HTML</button>
+            @if (!IsInstance)
+            {
+                <button @onclick="() => _tab = Tab.Edit">Edit HTML</button>
+            }
             <button class="danger" @onclick="DeleteFormAsync">Delete</button>
         </div>
         @if (_error is not null) { <p class="error">@_error</p> }
@@ -51,6 +79,10 @@ else
         <button class="@(_tab == Tab.Fields ? "active" : "")" @onclick="() => _tab = Tab.Fields">Fields (@_form.Fields.Count)</button>
         <button class="@(_tab == Tab.Preview ? "active" : "")" @onclick="() => _tab = Tab.Preview">Preview</button>
         <button class="@(_tab == Tab.Edit ? "active" : "")" @onclick="() => _tab = Tab.Edit">HTML</button>
+        @if (IsInstance)
+        {
+            <button class="@(_tab == Tab.Template ? "active" : "")" @onclick="() => _tab = Tab.Template">Template</button>
+        }
     </nav>
 
     @switch (_tab)
@@ -96,23 +128,68 @@ else
             <FieldTable Fields="_form.Fields" />
             break;
         case Tab.Preview:
-            <FormFrame Html="@(_form.Html ?? string.Empty)" Slug="@_form.Slug" Title="@_form.Title" Preview="true" />
+            <FormFrame Html="@(_form.Html ?? string.Empty)" Slug="@_form.Slug" Title="@_form.Title" Preview="true" Parameters="@_form.Parameters" />
             break;
         case Tab.Edit:
             <div class="card">
-                <p class="muted">Replacing the HTML keeps the existing responses; the field list is detected again.</p>
+                @if (IsInstance)
+                {
+                    <p class="muted">The HTML of this form comes from its template (v@(_form.TemplateVersion)). Change the template and upgrade the form on the Template tab, or detach the form from its template to edit the HTML here.</p>
+                }
+                else
+                {
+                    <p class="muted">Replacing the HTML keeps the existing responses; the field list is detected again.</p>
+                }
                 <label for="title">Title</label>
                 <input id="title" @bind="_editTitle" maxlength="200" />
-                <label for="html">HTML</label>
-                <textarea id="html" class="code" rows="24" @bind="_editHtml"></textarea>
+                @if (!IsInstance)
+                {
+                    <label for="html">HTML</label>
+                    <textarea id="html" class="code" rows="24" @bind="_editHtml"></textarea>
+                }
                 <button class="primary" @onclick="SaveEditAsync">Save</button>
+            </div>
+            break;
+        case Tab.Template:
+            <div class="card">
+                @if (_template is null)
+                {
+                    <p class="muted">The template could not be loaded.</p>
+                }
+                else
+                {
+                    <p class="muted">Render the form again from another template version and/or with other parameter values. Responses stay; an empty value means the parameter's default.</p>
+                    <label for="upgrade-version">Template version</label>
+                    <select id="upgrade-version" value="@_upgradeVersion" @onchange="UpgradeVersionChangedAsync">
+                        @foreach (var v in _template.Versions)
+                        {
+                            <option value="@v.Number">v@(v.Number)@(v.Number == _template.LatestVersion ? " (latest)" : "")@(v.Number == _form.TemplateVersion ? " (current)" : "")</option>
+                        }
+                    </select>
+
+                    <h2>Parameters</h2>
+                    <ParameterInputs Parameters="_upgradeParams" Values="_upgradeValues" IdPrefix="upgrade" />
+
+                    @if (_templateErrors.Count > 0)
+                    {
+                        <ul class="error">
+                            @foreach (var e in _templateErrors) { <li>@e</li> }
+                        </ul>
+                    }
+                    <div class="actions">
+                        <button class="primary" disabled="@_applying" @onclick="ApplyTemplateAsync">Apply</button>
+                    </div>
+                }
+                <hr />
+                <p class="muted">Detaching keeps the current HTML and responses; the form can then be edited directly but no longer upgraded.</p>
+                <button class="danger" @onclick="DetachAsync">Detach from template</button>
             </div>
             break;
     }
 }
 
 @code {
-    private enum Tab { Submissions, Fields, Preview, Edit }
+    private enum Tab { Submissions, Fields, Preview, Edit, Template }
     private const int PageSize = 100;
 
     [Parameter] public Guid Id { get; set; }
@@ -126,6 +203,16 @@ else
     private int _total;
     private string _editTitle = "";
     private string _editHtml = "";
+
+    // Template instance
+    private TemplateDetailsDto? _template;
+    private int _upgradeVersion;
+    private IReadOnlyList<TemplateParameter> _upgradeParams = [];
+    private Dictionary<string, string?> _upgradeValues = new(StringComparer.OrdinalIgnoreCase);
+    private List<string> _templateErrors = [];
+    private bool _applying;
+
+    private bool IsInstance => _form?.TemplateId is not null;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -146,6 +233,78 @@ else
         _form = await Runner.Run<FormService, FormDetailsDto>(s => s.GetAsync(Id.ToString(), includeHtml: true));
         _editTitle = _form.Title;
         _editHtml = _form.Html ?? "";
+        await LoadTemplateAsync();
+    }
+
+    private async Task LoadTemplateAsync()
+    {
+        _template = null;
+        _templateErrors = [];
+        if (_form!.TemplateId is not { } templateId) return;
+        try
+        {
+            _template = await Runner.Run<TemplateService, TemplateDetailsDto>(s => s.GetAsync(templateId.ToString(), includeHtml: false));
+        }
+        catch (NotFoundException)
+        {
+            return;
+        }
+        _upgradeValues = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in _form.Parameters ?? new Dictionary<string, string>()) _upgradeValues[name] = value;
+        await SelectUpgradeVersionAsync(_form.TemplateVersion ?? _template.LatestVersion);
+    }
+
+    private async Task SelectUpgradeVersionAsync(int number)
+    {
+        _upgradeVersion = number;
+        _upgradeParams = number == _template!.LatestVersion
+            ? _template.Parameters
+            : (await Runner.Run<TemplateService, TemplateVersionDto>(s => s.GetVersionAsync(_template.Id.ToString(), number))).Parameters;
+    }
+
+    private async Task UpgradeVersionChangedAsync(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var number)) await SelectUpgradeVersionAsync(number);
+    }
+
+    private async Task ApplyTemplateAsync()
+    {
+        _templateErrors = [];
+        _applying = true;
+        try
+        {
+            var request = new UpgradeFormRequest(_upgradeVersion, TemplateUi.ValuesFor(_upgradeParams, _upgradeValues));
+            await Runner.Run<TemplateService, FormDetailsDto>(s => s.UpgradeFormAsync(Id.ToString(), request));
+            await LoadFormAsync();
+            _columns = SubmissionService.OrderedColumns(_form!.Fields.Select(f => f.Name), _submissions.Select(s => s.Data.Keys));
+            _tab = Tab.Preview;
+        }
+        catch (ValidationException ex)
+        {
+            _templateErrors = TemplateUi.Errors(ex);
+        }
+        finally
+        {
+            _applying = false;
+        }
+    }
+
+    private async Task DetachAsync()
+    {
+        if (!await JS.InvokeAsync<bool>("confirm",
+                "Detach this form from its template? It keeps its current HTML but can no longer be upgraded. This cannot be undone."))
+            return;
+        _error = null;
+        try
+        {
+            await Runner.Run<TemplateService, FormDetailsDto>(s => s.DetachFormAsync(Id.ToString()));
+            await LoadFormAsync();
+            _tab = Tab.Edit;
+        }
+        catch (ValidationException ex)
+        {
+            _error = string.Join(" ", ex.Errors.SelectMany(e => e.Value));
+        }
     }
 
     private async Task LoadMoreAsync()
@@ -178,7 +337,7 @@ else
         try
         {
             await Runner.Run<FormService, FormDetailsDto>(s =>
-                s.UpdateAsync(Id.ToString(), new UpdateFormRequest(Title: _editTitle, Html: _editHtml)));
+                s.UpdateAsync(Id.ToString(), new UpdateFormRequest(Title: _editTitle, Html: IsInstance ? null : _editHtml)));
             await LoadFormAsync();
             _tab = Tab.Preview;
         }

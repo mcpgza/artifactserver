@@ -1,0 +1,49 @@
+@page "/admin/templates"
+@attribute [Authorize(Policy = AuthConstants.AdminPolicy)]
+@rendermode InteractiveServer
+@inject ScopedRunner Runner
+
+<PageTitle>Templates</PageTitle>
+
+<div class="toolbar">
+    <h1>Templates</h1>
+    <a class="button primary" href="admin/templates/new">New template</a>
+</div>
+
+@if (_templates is null)
+{
+    <p class="muted">Loading…</p>
+}
+else if (_templates.Count == 0)
+{
+    <div class="card">
+        <p>No templates yet. A template is form HTML with <code>{{name}}</code> placeholders; forms created from it fill in the parameter values and can be upgraded when the template gets a new version.</p>
+    </div>
+}
+else
+{
+    <table class="grid">
+        <thead>
+            <tr><th>Title</th><th>Slug</th><th>Latest version</th><th class="num">Forms</th><th>Updated</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var t in _templates)
+            {
+                <tr>
+                    <td><a href="admin/templates/@t.Id">@t.Title</a></td>
+                    <td><code>@t.Slug</code></td>
+                    <td>v@(t.LatestVersion)</td>
+                    <td class="num">@t.InstanceCount</td>
+                    <td>@t.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private IReadOnlyList<TemplateSummaryDto>? _templates;
+
+    protected override async Task OnInitializedAsync() =>
+        _templates = await Runner.Run<TemplateService, IReadOnlyList<TemplateSummaryDto>>(s => s.ListAsync());
+}

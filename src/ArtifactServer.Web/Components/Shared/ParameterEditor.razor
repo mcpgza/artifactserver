@@ -1,0 +1,80 @@
+@* Editable list of template parameter declarations. The parent owns Rows; Parameters gives the declarations to save. *@
+
+@if (Rows.Count == 0)
+{
+    <p class="muted">No parameters. A parameter is referenced in the HTML as <code>{{name}}</code>.</p>
+}
+else
+{
+    <table class="grid compact param-editor">
+        <thead>
+            <tr><th>Name</th><th>Label</th><th>Type</th><th>Default</th><th>Required</th><th></th></tr>
+        </thead>
+        <tbody>
+            @for (var i = 0; i < Rows.Count; i++)
+            {
+                var index = i;
+                var row = Rows[i];
+                <tr @key="row">
+                    <td><input @bind="row.Name" @bind:after="ChangedAsync" placeholder="name" maxlength="@TemplateRenderer.MaxNameLength" aria-label="Name" /></td>
+                    <td><input @bind="row.Label" @bind:after="ChangedAsync" placeholder="(name)" maxlength="@TemplateRenderer.MaxLabelLength" aria-label="Label" /></td>
+                    <td>
+                        <select @bind="row.Type" @bind:after="ChangedAsync" aria-label="Type">
+                            @foreach (var t in TemplateParameterTypes.All) { <option value="@t">@t</option> }
+                        </select>
+                    </td>
+                    <td><input @bind="row.Default" @bind:after="ChangedAsync" placeholder="@DefaultHint(row.Type)" maxlength="@TemplateRenderer.MaxValueLength" aria-label="Default" /></td>
+                    <td class="center"><input type="checkbox" @bind="row.Required" @bind:after="ChangedAsync" aria-label="Required" /></td>
+                    <td class="nowrap">
+                        <button class="link" disabled="@(index == 0)" title="Move up" @onclick="() => MoveUpAsync(index)">up</button>
+                        <button class="link danger" title="Remove" @onclick="() => RemoveAsync(index)">remove</button>
+                    </td>
+                </tr>
+                <tr @key="(row, 1)" class="param-description">
+                    <td colspan="6">
+                        <input @bind="row.Description" @bind:after="ChangedAsync" placeholder="Description (optional help text)" maxlength="@TemplateRenderer.MaxDescriptionLength" aria-label="Description" />
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+<button @onclick="AddAsync">Add parameter</button>
+
+@code {
+    [Parameter, EditorRequired] public List<ParameterRow> Rows { get; set; } = [];
+
+    /// <summary>Raised after any change, so the parent can refresh its preview.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    /// <summary>The declarations to save (blank rows skipped).</summary>
+    public IReadOnlyList<TemplateParameter> Parameters => TemplateUi.ToParameters(Rows);
+
+    private static string DefaultHint(string type) => type switch
+    {
+        TemplateParameterTypes.Number => "e.g. 12 or 3.5",
+        TemplateParameterTypes.Boolean => "true or false",
+        _ => "(none)",
+    };
+
+    private Task ChangedAsync() => OnChanged.InvokeAsync();
+
+    private Task AddAsync()
+    {
+        Rows.Add(new ParameterRow());
+        return ChangedAsync();
+    }
+
+    private Task RemoveAsync(int index)
+    {
+        Rows.RemoveAt(index);
+        return ChangedAsync();
+    }
+
+    private Task MoveUpAsync(int index)
+    {
+        if (index <= 0) return Task.CompletedTask;
+        (Rows[index - 1], Rows[index]) = (Rows[index], Rows[index - 1]);
+        return ChangedAsync();
+    }
+}

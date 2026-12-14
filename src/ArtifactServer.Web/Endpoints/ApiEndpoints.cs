@@ -4,6 +4,7 @@ using ArtifactServer.Application.Common;
 using ArtifactServer.Application.Forms;
 using ArtifactServer.Application.Locks;
 using ArtifactServer.Application.Submissions;
+using ArtifactServer.Application.Templates;
 using ArtifactServer.Web.Auth;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Options;
@@ -37,6 +38,43 @@ public static class ApiEndpoints
         {
             await s.DeleteAsync(form, ct);
             return Results.NoContent();
+        });
+
+        api.MapPost("/forms/{form}/upgrade", (string form, UpgradeFormRequest req, TemplateService s, CancellationToken ct) =>
+            s.UpgradeFormAsync(form, req, ct));
+
+        api.MapPost("/forms/{form}/detach", (string form, TemplateService s, CancellationToken ct) =>
+            s.DetachFormAsync(form, ct));
+
+        // ---- Templates ----
+        api.MapGet("/templates", (TemplateService s, CancellationToken ct) => s.ListAsync(ct));
+
+        api.MapPost("/templates", async (CreateTemplateRequest req, TemplateService s, CancellationToken ct) =>
+        {
+            var created = await s.CreateAsync(req, ct);
+            return Results.Created($"/api/templates/{created.Id}", created);
+        });
+
+        api.MapGet("/templates/{template}", (string template, bool? includeHtml, TemplateService s, CancellationToken ct) =>
+            s.GetAsync(template, includeHtml ?? false, ct));
+
+        api.MapPatch("/templates/{template}", (string template, UpdateTemplateRequest req, TemplateService s, CancellationToken ct) =>
+            s.UpdateAsync(template, req, ct));
+
+        api.MapDelete("/templates/{template}", async (string template, TemplateService s, CancellationToken ct) =>
+        {
+            await s.DeleteAsync(template, ct);
+            return Results.NoContent();
+        });
+
+        api.MapGet("/templates/{template}/versions/{version:int}", (string template, int version, TemplateService s,
+            CancellationToken ct) => s.GetVersionAsync(template, version, ct));
+
+        api.MapPost("/templates/{template}/instances", async (string template, InstantiateTemplateRequest req, TemplateService s,
+            CancellationToken ct) =>
+        {
+            var created = await s.InstantiateAsync(template, req, ct);
+            return Results.Created($"/api/forms/{created.Id}", created);
         });
 
         api.MapGet("/forms/{form}/submissions", (string form, DateTimeOffset? since, int? offset, int? limit,

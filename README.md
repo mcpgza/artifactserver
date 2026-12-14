@@ -174,7 +174,9 @@ the responses exceeds 65 536 characters, the responses are omitted and the text 
 claude mcp add --transport http artifactserver http://localhost:5225/mcp --header "X-Api-Key: <key>"
 ```
 
-Tools: `get_authoring_guide`, `list_forms`, `get_form`, `create_form`, `update_form`, `delete_form`,
+Tools: `get_authoring_guide`, `list_forms`, `get_form`, `create_form`, `update_form`, `delete_form`, the templates:
+`list_templates`, `get_template`, `create_template`, `update_template`, `delete_template`, `instantiate_template`,
+`upgrade_form`, `detach_form`,
 `list_submissions` (with the `since` parameter, only new ones), `get_submission`, `delete_submission`,
 `export_submissions_csv`, and the resource locks: `acquire_lock`, `renew_lock`, `release_lock`, `get_lock`,
 `list_locks`, `force_release_lock`.
@@ -193,6 +195,32 @@ window.ArtifactServer.latest // { submittedAt: "2026-12-09T18:39:48+00:00", data
 - The value is current as of page load; a later save by another user does not update an already open page.
 - Anyone with the link can see the latest submission, so do not enable it on a form that collects personal or
   confidential responses. It is disabled by default.
+
+### Templates, versions and instances
+
+A template is a reusable form. Its content lives in numbered, immutable versions; a form created from it (an
+instance) is a normal form with its own slug and submissions, pinned to the version it was created from.
+
+- **Parameters.** A template version declares parameters (`name`, `type`: `text` | `number` | `boolean`, `label`,
+  `description`, `default`, `required`). The HTML refers to them as `{{name}}`. When a form is created, each
+  placeholder is replaced by the instance's value, HTML-encoded; placeholders of undeclared names stay as they are.
+  The form script also gets every value in `window.ArtifactServer.params` (`{ name: "value" }`, `{}` for other forms).
+  Use placeholders in element text and quoted attributes; inside `<script>` read `window.ArtifactServer.params`.
+- **Versions.** Creating a template makes version 1. Every change of the HTML or the parameter list adds the next
+  version (with an optional change note); a save without a content change adds none. Title, description and slug
+  belong to the template and are not versioned.
+- **Instances.** Creating a form from a template renders a chosen version (default: the latest) with the given values;
+  missing values take the defaults, and a required parameter without a value is an error. New versions do not
+  change existing instances.
+- **Upgrade.** Upgrading an instance re-renders it from another version (default: the latest, an older one also
+  works) and/or with changed values. Current values are kept unless overridden; values of parameters the target
+  version does not declare are dropped. Submissions stay; the detected field list is refreshed.
+- **Editing an instance.** The HTML of an instance cannot be replaced directly. Change the template and upgrade, or
+  detach the form: it keeps its HTML and parameter values and becomes a standalone form that can no longer be upgraded.
+- **Deleting a template** deletes its versions; its instances become standalone forms.
+
+In the admin UI: **Templates** menu (versions, preview, new version, create form, instances with upgrade); on the
+page of an instance, the **Template** tab changes version or values, or detaches the form.
 
 ### Embedding a form in your own website
 
@@ -258,8 +286,17 @@ Authentication: `X-Api-Key: <key>` or `Authorization: Bearer <key>`.
 | GET | `/api/forms` | List of forms (with response count and fill link) |
 | POST | `/api/forms` | Create: `{title, html, slug?, description?, isOpen?, shareLatestSubmission?}` |
 | GET | `/api/forms/{idOrSlug}?includeHtml=true` | Details, detected fields |
-| PATCH | `/api/forms/{idOrSlug}` | Partial update: `{title?, html?, description?, isOpen?, shareLatestSubmission?, slug?}` (new `slug`: the fill URL changes, the old link stops working, submissions are kept) |
+| PATCH | `/api/forms/{idOrSlug}` | Partial update: `{title?, html?, description?, isOpen?, shareLatestSubmission?, slug?}` (new `slug`: the fill URL changes, the old link stops working, submissions are kept; `html` is rejected for a template instance) |
 | DELETE | `/api/forms/{idOrSlug}` | Delete together with responses |
+| POST | `/api/forms/{idOrSlug}/upgrade` | Re-render a template instance: `{version?, parameters?: {name: value}}` (default: latest version, current values) |
+| POST | `/api/forms/{idOrSlug}/detach` | Unlink a template instance; it becomes a standalone form |
+| GET | `/api/templates` | List of templates (latest version, number of instances) |
+| POST | `/api/templates` | Create (version 1): `{title, html, parameters?: [{name, type?, label?, description?, default?, required?}], slug?, description?, changeNote?}` |
+| GET | `/api/templates/{idOrSlug}?includeHtml=true` | Latest version's parameters and fields, version history, instances |
+| PATCH | `/api/templates/{idOrSlug}` | `{html?, parameters?, changeNote?}` adds a version; `{title?, description?, slug?}` changes the template |
+| DELETE | `/api/templates/{idOrSlug}` | Delete with all versions; instances become standalone forms |
+| GET | `/api/templates/{idOrSlug}/versions/{n}` | One version with its HTML and parameters |
+| POST | `/api/templates/{idOrSlug}/instances` | Create a form: `{parameters?: {name: value}, title?, version?, slug?, description?, isOpen?, shareLatestSubmission?}` |
 | GET | `/api/forms/{idOrSlug}/submissions?since=&offset=&limit=` | Responses, newest first (limit ≤ 500) |
 | GET | `/api/forms/{idOrSlug}/submissions.csv` | CSV export (UTF-8 BOM) |
 | GET | `/api/submissions/{id}` | A single response |
