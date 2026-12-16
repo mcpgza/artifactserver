@@ -37,7 +37,8 @@ Dependency direction: Web → Infrastructure → Application → Domain (Web als
 5. The response is stored in the `submissions.data` jsonb column.
 
 The form authoring rules (field names, `data-artifactserver="manual"`, `window.ArtifactServer.submit(...)`,
-`artifactserver:result` event, limits) are returned by the MCP `get_authoring_guide` tool; Claude works from these.
+`artifactserver:result` event, limits) are returned by the MCP `get_authoring_guide` tool
+(REST: `GET /api/authoring-guide`); Claude works from these.
 
 ## Setup
 
@@ -182,6 +183,24 @@ Tools: `get_authoring_guide`, `list_forms`, `get_form`, `create_form`, `update_f
 `export_submissions_csv`, and the resource locks: `acquire_lock`, `renew_lock`, `release_lock`, `get_lock`,
 `list_locks`, `force_release_lock`.
 
+### Without MCP: Claude Code skill + CLI
+
+Where MCP servers are not allowed, `tools/claude-skill/artifactserver/` is a Claude Code skill. It contains
+`SKILL.md` and `scripts/artifactserver.mjs`, a dependency-free Node.js (18+) CLI with the same operations as the
+MCP tools, over the REST API. Commands carry the tool names (`list-forms`, `create-form --title t --html-file
+form.html`, `list-submissions <form> --since ...`). Submission output is wrapped as `{notice, data}`, like the MCP
+tools return it.
+
+Install it by copying the directory to `~/.claude/skills/` (personal) or to a project's `.claude/skills/`:
+
+```powershell
+Copy-Item -Recurse tools/claude-skill/artifactserver "$HOME/.claude/skills/"
+```
+
+Configure it with the `ARTIFACTSERVER_URL` and `ARTIFACTSERVER_API_KEY` environment variables. Alternatively,
+put the same `KEY=VALUE` lines in `~/.artifactserver.env`, or in the file named by `ARTIFACTSERVER_ENV_FILE`.
+Run `node tools/claude-skill/artifactserver/scripts/artifactserver.mjs --help` to list the commands.
+
 ### Stateful forms (returning the latest submission)
 
 A sandboxed form neither stores nor loads data, so a table or list would lose its state after a reload.
@@ -304,6 +323,7 @@ Authentication: `X-Api-Key: <key>` or `Authorization: Bearer <key>`.
 
 | Method | Path | Description |
 |---|---|---|
+| GET | `/api/authoring-guide` | The form authoring guide (Markdown text), same as the MCP `get_authoring_guide` tool |
 | GET | `/api/forms` | List of forms (with response count and fill link) |
 | POST | `/api/forms` | Create: `{title, html, slug?, description?, isOpen?, shareLatestSubmission?}` |
 | GET | `/api/forms/{idOrSlug}?includeHtml=true` | Details, detected fields |

@@ -6,6 +6,7 @@ using ArtifactServer.Application.Locks;
 using ArtifactServer.Application.Submissions;
 using ArtifactServer.Application.Templates;
 using ArtifactServer.Web.Auth;
+using ArtifactServer.Web.Mcp;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Options;
 
@@ -19,6 +20,10 @@ public static class ApiEndpoints
     {
         // ---- Admin API (API key or admin cookie) ----
         var api = app.MapGroup("/api").RequireAuthorization(AuthConstants.AdminPolicy);
+
+        // Same text as the MCP get_authoring_guide tool, for clients that cannot use MCP (e.g. the CLI skill).
+        api.MapGet("/authoring-guide", (IOptions<ArtifactServerOptions> options) =>
+            Results.Text(AuthoringGuide.Build(options.Value), "text/markdown; charset=utf-8"));
 
         api.MapGet("/forms", (FormService s, CancellationToken ct) => s.ListAsync(ct));
 
