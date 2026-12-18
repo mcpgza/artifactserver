@@ -1,0 +1,91 @@
+@page "/admin/chats"
+@attribute [Authorize(Policy = AuthConstants.AdminPolicy)]
+@rendermode InteractiveServer
+@implements IDisposable
+@inject ScopedRunner Runner
+@inject LiveUpdates Live
+@inject NavigationManager Nav
+
+<PageTitle>Chats</PageTitle>
+
+<div class="toolbar">
+    <h1>Chats</h1>
+</div>
+
+<div class="card">
+    <form @onsubmit="CreateAsync" class="actions" style="align-items:flex-end">
+        <div style="flex:1;min-width:240px">
+            <label for="chat-title">New chat</label>
+            <input id="chat-title" @bind="_title" placeholder="Title" maxlength="@Chat.MaxTitleLength" />
+        </div>
+        <button type="submit" class="primary" disabled="@_busy">Create</button>
+    </form>
+    @if (_error is not null) { <p class="error">@_error</p> }
+    <p class="muted">Agents usually start chats with the CLI (<code>create-chat</code>) or MCP (<code>create_chat</code>) and hand the secret link to a person.</p>
+</div>
+
+@if (_chats is null)
+{
+    <p class="muted">Loading…</p>
+}
+else if (_chats.Count == 0)
+{
+    <div class="card"><p>No chats yet.</p></div>
+}
+else
+{
+    <table class="grid">
+        <thead>
+            <tr><th>Title</th><th>Link</th><th class="num">Messages</th><th>Last activity</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var c in _chats)
+            {
+                <tr>
+                    <td><a href="admin/chats/@c.Id">@c.Title</a></td>
+                    <td><span class="badge @(c.LinkRevoked ? "off" : "ok")">@(c.LinkRevoked ? "Revoked" : "Active")</span></td>
+                    <td class="num">@c.MessageCount</td>
+                    <td>@c.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private IReadOnlyList<ChatDto>? _chats;
+    private IDisposable? _live;
+    private string? _title;
+    private string? _error;
+    private bool _busy;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender) _live = Live.Subscribe(e => e.IsChatEvent, InvokeAsync, async _ => { await LoadAsync(); StateHasChanged(); });
+    }
+
+    private async Task LoadAsync() => _chats = await Runner.Run<ChatService, IReadOnlyList<ChatDto>>(s => s.ListAsync());
+
+    private async Task CreateAsync()
+    {
+        _error = null;
+        _busy = true;
+        try
+        {
+            var chat = await Runner.Run<ChatService, ChatDto>(s => s.CreateAsync(new CreateChatRequest(_title)));
+            Nav.NavigateTo($"admin/chats/{chat.Id}");
+        }
+        catch (ValidationException ex)
+        {
+            _error = string.Join(" ", ex.Errors.SelectMany(e => e.Value));
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose() => _live?.Dispose();
+}

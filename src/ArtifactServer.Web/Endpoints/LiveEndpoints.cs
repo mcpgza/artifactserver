@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Threading.Channels;
+using ArtifactServer.Application.Chats;
 using ArtifactServer.Application.Common;
 using ArtifactServer.Application.Forms;
 using ArtifactServer.Application.Notifications;
@@ -9,9 +10,15 @@ using Microsoft.Extensions.Options;
 namespace ArtifactServer.Web.Endpoints;
 
 /// <summary>
-/// Live updates of the public form pages (/f/{slug}, /embed/{slug}) as server-sent events; wwwroot/js/form-frame.js
-/// is the client. Each "state" event carries <see cref="LiveFormStateDto"/>: sent once on connect (so a reconnecting page
-/// notices what it missed) and again whenever the form, or its shared latest submission, changes.
+/// Live updates of public pages as server-sent events. Each "state" event carries the page's current state: sent once
+/// on connect (so a reconnecting page notices what it missed) and again whenever it changes. The stream ends after a
+/// state that says the item no longer exists.
+/// <list type="bullet">
+/// <item>/api/public/forms/{slug}/events: <see cref="LiveFormStateDto"/> for /f/{slug} and /embed/{slug}
+/// (client: wwwroot/js/form-frame.js).</item>
+/// <item>/api/public/chats/{token}/events: <see cref="LiveChatStateDto"/> for /c/{token} (client: wwwroot/js/chat.js).</item>
+/// </list>
+/// Both share the LiveUpdatesMaxConnections limit.
 /// </summary>
 public static class LiveEndpoints
 {
@@ -21,20 +28,49 @@ public static class LiveEndpoints
 
     public static IEndpointRouteBuilder MapLiveUpdates(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/public/forms/{slug}/events", StreamAsync).AllowAnonymous();
+        app.MapGet("/api/public/forms/{slug}/events", FormStreamAsync).AllowAnonymous();
+        app.MapGet("/api/public/chats/{token}/events", ChatStreamAsync).AllowAnonymous();
         return app;
     }
 
-    private static async Task StreamAsync(string slug, HttpContext ctx, FormService forms, ChangeFeed feed,
+    private static async Task FormStreamAsync(string slug, HttpContext ctx, FormService forms, ChangeFeed feed,
         IServiceScopeFactory scopes, IOptionsMonitor<ArtifactServerOptions> options, IHostApplicationLifetime lifetime)
     {
-        var abort = ctx.RequestAborted;
-        if (await forms.FindPublicIdAsync(slug, abort) is not { } formId)
+        if (await forms.FindPublicIdAsync(slug, ctx.RequestAborted) is not { } formId)
         {
             ctx.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
+        await StreamAsync(ctx, feed, scopes, options, lifetime, e => e.IsFormEvent && e.Id == formId,
+            async (sp, ct) =>
+            {
+                var state = await sp.GetRequiredService<FormService>().GetLiveStateAsync(formId, ct);
+                return (state, state.Exists);
+            });
+    }
 
+    private static async Task ChatStreamAsync(string token, HttpContext ctx, ChatService chats, ChangeFeed feed,
+        IServiceScopeFactory scopes, IOptionsMonitor<ArtifactServerOptions> options, IHostApplicationLifetime lifetime)
+    {
+        if (await chats.FindPublicIdAsync(token, ctx.RequestAborted) is not { } chatId)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        await StreamAsync(ctx, feed, scopes, options, lifetime, e => e.IsChatEvent && e.Id == chatId,
+            async (sp, ct) =>
+            {
+                var state = await sp.GetRequiredService<ChatService>().GetLiveStateAsync(chatId, token, ct);
+                return (state, state.Exists);
+            });
+    }
+
+    /// <summary>The SSE loop: read the state, send it when it differs from the last one sent, wait for a matching change.</summary>
+    private static async Task StreamAsync<T>(HttpContext ctx, ChangeFeed feed, IServiceScopeFactory scopes,
+        IOptionsMonitor<ArtifactServerOptions> options, IHostApplicationLifetime lifetime, Func<ChangeEvent, bool> filter,
+        Func<IServiceProvider, CancellationToken, Task<(T State, bool Exists)>> read)
+    {
+        var abort = ctx.RequestAborted;
         var max = options.CurrentValue.LiveUpdatesMaxConnections;
         if (Interlocked.Increment(ref _open) > max)
         {
@@ -50,7 +86,7 @@ public static class LiveEndpoints
             var signals = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
             using var subscription = feed.Subscribe(e =>
             {
-                if (e.IsFormEvent && e.Id == formId) signals.Writer.TryWrite(true);
+                if (filter(e)) signals.Writer.TryWrite(true);
             });
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(abort, lifetime.ApplicationStopping);
 
@@ -63,18 +99,18 @@ public static class LiveEndpoints
             while (!stop.IsCancellationRequested)
             {
                 // A fresh scope per read: a long-lived DbContext would hand back its cached, stale entities.
-                LiveFormStateDto state;
+                (T State, bool Exists) current;
                 await using (var scope = scopes.CreateAsyncScope())
-                    state = await scope.ServiceProvider.GetRequiredService<FormService>().GetLiveStateAsync(formId, stop.Token);
+                    current = await read(scope.ServiceProvider, stop.Token);
 
-                var json = JsonSerializer.Serialize(state, JsonSerializerOptions.Web);
+                var json = JsonSerializer.Serialize(current.State, JsonSerializerOptions.Web);
                 if (json != sent)
                 {
                     await ctx.Response.WriteAsync($"event: {StateEvent}\ndata: {json}\n\n", stop.Token);
                     await ctx.Response.Body.FlushAsync(stop.Token);
                     sent = json;
                 }
-                if (!state.Exists) return;
+                if (!current.Exists) return;
 
                 // Wait for a change; a comment line every 25 s keeps proxies from closing an idle stream.
                 while (true)

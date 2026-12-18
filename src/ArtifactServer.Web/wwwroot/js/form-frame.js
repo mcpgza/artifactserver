@@ -9,7 +9,7 @@
   var P = 'artifactserver:';
 
   function frameFor(source) {
-    var frames = document.querySelectorAll('iframe[data-artifactserver-slug]');
+    var frames = document.querySelectorAll('iframe[data-artifactserver-slug], iframe[data-artifactserver-submit]');
     for (var i = 0; i < frames.length; i++) if (frames[i].contentWindow === source) return frames[i];
     return null;
   }
@@ -80,10 +80,12 @@
     }
 
 
+    // Chat forms (wwwroot/js/chat.js) name their own target: the answer endpoint of the chat message.
     var slug = frame.getAttribute('data-artifactserver-slug');
+    var target = frame.getAttribute('data-artifactserver-submit') || ('api/public/forms/' + encodeURIComponent(slug) + '/submissions');
     frame.__artifactServerSubmitting = true;
     try {
-      var res = await fetch('api/public/forms/' + encodeURIComponent(slug) + '/submissions', {
+      var res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fields: fields })
@@ -92,10 +94,15 @@
         // Remember the id, so the live update that announces this very submission is not taken for someone else's.
         try { var saved = await res.clone().json(); if (saved && saved.submissionId) ownSubmissions(frame)[saved.submissionId] = true; } catch (_) { }
         reply(frame, e.source, true, '');
+        frame.dispatchEvent(new CustomEvent('artifactserver:submitted', { bubbles: true }));
         return;
       }
       var msg = '';
-      try { var p = await res.json(); msg = p.detail || p.title || ''; } catch (_) { }
+      try {
+        var p = await res.json();
+        var errors = p.errors ? Object.keys(p.errors).map(function (k) { return [].concat(p.errors[k]).join(' '); }).join(' ') : '';
+        msg = errors || p.detail || p.title || '';
+      } catch (_) { }
       if (res.status === 429) msg = 'Too many submissions. Please try again in a minute.';
       reply(frame, e.source, false, msg || ('Submission failed (HTTP ' + res.status + ').'));
     } catch (_) {

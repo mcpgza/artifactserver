@@ -254,6 +254,8 @@ public class TemplateServiceTests
     {
         public string FillUrl(string slug) => $"http://localhost/f/{slug}";
         public string AdminFormUrl(Guid formId) => $"http://localhost/admin/forms/{formId}";
+        public string ChatUrl(string token) => $"http://localhost/c/{token}";
+        public string AdminChatUrl(Guid chatId) => $"http://localhost/admin/chats/{chatId}";
     }
 
     /// <summary>In-memory forms and templates; one instance serves both repositories, like the shared DbContext.</summary>

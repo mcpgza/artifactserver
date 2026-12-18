@@ -42,7 +42,7 @@ The form authoring rules (field names, `data-artifactserver="manual"`, `window.A
 
 ## Setup
 
-Prerequisites: .NET SDK 10+ (net10.0 target), PostgreSQL.
+Prerequisites: .NET SDK 10+ (net10.0 target), and PostgreSQL or SQLite (see [Database](#database)).
 
 ```powershell
 dotnet user-secrets set "ConnectionStrings:ArtifactServer" "Host=localhost;Port=5432;Database=artifactserver;Username=postgres;Password=<password>" --project src/ArtifactServer.Web
@@ -60,10 +60,37 @@ On startup, migrations run automatically (`ArtifactServer:ApplyMigrationsOnStart
 and the database is created if the user has permission to do so. Admin UI: `http://localhost:5225/admin`,
 sign in with the API key.
 
+### Database
+
+`ArtifactServer:DatabaseProvider` selects the engine for `ConnectionStrings:ArtifactServer`:
+
+| Provider | Connection string | Notes |
+|---|---|---|
+| `Postgres` (default) | `Host=...;Database=...;Username=...;Password=...` | Used by the Docker deployment. Several app processes may share the database (live updates stay per process). |
+| `Sqlite` | `Data Source=C:\data\artifactserver.db` | A single file, no database server. A relative path is resolved against the app directory. |
+
+How SQLite behaves:
+- The file and its tables are created on startup, and the file is switched to WAL journaling.
+- SQLite allows one writer at a time; readers do not block it. This suits one app instance with moderate
+  submission traffic.
+- Each provider has its own migrations: `Persistence/Migrations` (PostgreSQL) and `Persistence/SqliteMigrations`.
+  A model change needs a migration for both:
+
+```powershell
+dotnet ef migrations add <Name> --context AppDbContext --project src/ArtifactServer.Infrastructure
+```
+
+```powershell
+dotnet ef migrations add <Name> --context SqliteAppDbContext --output-dir Persistence/SqliteMigrations --project src/ArtifactServer.Infrastructure
+```
+
+There is no data migration between the two providers.
+
 ### Configuration (`ArtifactServer` section)
 
 | Key | Default | Meaning |
 |---|---|---|
+| `DatabaseProvider` | `Postgres` | `Postgres` or `Sqlite`, see [Database](#database). |
 | `PublicBaseUrl` | empty | Absolute base of the fill links (e.g. `https://forms.example.com`). If empty, derived from the request host. |
 | `ApiKeys` | `[]` | Accepted keys (REST, MCP, admin sign-in). With no keys, every protected request is rejected. |
 | `ApplyMigrationsOnStartup` | `true` | Run EF migrations on startup. |
@@ -78,6 +105,10 @@ sign in with the API key.
 | `LockMaxTtlSeconds` | 86 400 | Longest lease that can be requested (seconds). |
 | `LiveUpdatesMaxConnections` | 1 000 | Open live-update streams of public pages at the same time; 0 turns them off. See [Live updates](#live-updates). |
 | `WebhookMaxAttempts` | 4 | Total delivery attempts per webhook and submission (including the first attempt). |
+| `MaxChatMessageLength` | 100 000 | Max. length of one chat message text (characters). |
+| `MaxChatAttachmentBytes` | 10 485 760 | Max. size of one chat attachment (bytes); files are stored in the database. |
+| `MaxChatAttachmentsPerMessage` | 5 | Max. files per chat message. |
+| `ChatMaxWaitSeconds` | 30 | Longest wait of one long-poll request for chat messages; clients repeat the request to wait longer. |
 
 ### Webhook notifications
 
@@ -180,8 +211,10 @@ Tools: `get_authoring_guide`, `list_forms`, `get_form`, `create_form`, `update_f
 `list_templates`, `get_template`, `create_template`, `update_template`, `delete_template`, `instantiate_template`,
 `upgrade_form`, `detach_form`,
 `list_submissions` (with the `since` parameter, only new ones), `get_submission`, `delete_submission`,
-`export_submissions_csv`, and the resource locks: `acquire_lock`, `renew_lock`, `release_lock`, `get_lock`,
-`list_locks`, `force_release_lock`.
+`export_submissions_csv`, the resource locks: `acquire_lock`, `renew_lock`, `release_lock`, `get_lock`,
+`list_locks`, `force_release_lock`, and the chats: `create_chat`, `list_chats`, `get_chat`, `send_chat_message`,
+`list_chat_messages` (with `wait`: long poll), `revoke_chat_link`, `rotate_chat_link`, `delete_chat`. Chat files
+can be sent and downloaded through REST and the CLI only.
 
 ### Without MCP: Claude Code skill + CLI
 
@@ -310,6 +343,37 @@ so they do not work on the same task.
 - A lock does not indicate that a task is done. For a completed task, the agent must record that separately (or
   hold the lock until the task ends); otherwise, after the lease expires, another agent may do the task again.
 
+### Chats with a person
+
+An agent (Claude Code, Copilot or any harness with the CLI, MCP or REST) can talk with a person through the server
+while it works: ask a question, offer options, send a form or files, and wait for the answer.
+
+- `create_chat(title, message?)` returns the chat `id` and its secret link `url` (`/c/<token>`, 43 random
+  characters). The agent hands the link to the person; whoever opens it reads and writes the chat, without login.
+  `revoke_chat_link` ends it (open pages show that the chat ended), `rotate_chat_link` replaces the link, and the
+  admin UI (`/admin/chats`) shows every chat with the same actions. The link is stored in plain text, so the admin
+  page and `get_chat` can show it again.
+- Agent messages (`send_chat_message`, CLI `send-chat-message`):
+  - text in Markdown. Raw HTML is shown as text, the output is sanitized (no scripts, images or non-http(s)/mailto
+    links), and links open without a referrer, so the secret URL does not leak.
+  - a choice question: `choices: [{value, label}]`, `multiple` for several; the page shows buttons or checkboxes.
+  - a form: `formHtml`, or `form` = id or slug of a hosted form (its HTML is copied). It runs in the same sandboxed
+    frame as `/f/` pages (see the authoring guide). The answer goes to the chat, not to the form's submissions.
+  - files (REST multipart, CLI `--attach`), on text messages.
+- The person writes plain text, attaches files, picks options and fills in forms. Every question takes one answer: a
+  message of kind `answer` with `replyToId` and `values` (`values.choice` for a choice question).
+- Messages are numbered per chat. `GET /api/chats/{id}/messages?after=N&author=human&wait=30` returns the messages
+  after `N`; with `wait`, it blocks until one arrives or the wait passes (capped by `ChatMaxWaitSeconds`), then
+  returns `lastNumber` for the next call. The CLI's `wait-chat-messages <chat> --after N --timeout 600` repeats
+  these requests until a message comes or the timeout passes. Human messages are returned with an `UNTRUSTED DATA`
+  notice, like submissions.
+- The chat page (`/c/<token>`) follows new messages over server-sent events
+  (`GET /api/public/chats/{token}/events`, `state` events `{exists, lastNumber}`), with the same connection limit as
+  the form pages.
+- Attachments are always served as downloads (`Content-Disposition: attachment`, `nosniff`, sandbox CSP), so an
+  uploaded HTML or SVG file never runs as a page of this site. Size limits: `MaxChatAttachmentBytes`,
+  `MaxChatAttachmentsPerMessage`; a reverse proxy in front may have a lower request body limit.
+
 Typical session: "Create an event registration form and publish it" → Claude calls the
 `get_authoring_guide` tool, then `create_form`, and returns the fill link. Later: "Summarize the
 responses received" → `list_submissions`.
@@ -350,6 +414,21 @@ Authentication: `X-Api-Key: <key>` or `Authorization: Bearer <key>`.
 | DELETE | `/api/locks?key=` | Forced release |
 | POST | `/api/public/forms/{slug}/submissions` | Public submission `{fields: {name: [values]}}` (rate limited) |
 | GET | `/api/public/forms/{slug}/events` | Live updates of the public page (server-sent events, `state` events: `{exists, version, latestId, latest}`) |
+| GET | `/api/chats` | Chats, most recently active first (with link and message count) |
+| POST | `/api/chats` | Create: `{title, message?}` → the chat with its secret `url` |
+| GET | `/api/chats/{id}` | One chat |
+| PATCH | `/api/chats/{id}` | Rename: `{title}` |
+| DELETE | `/api/chats/{id}` | Delete with all messages and files |
+| POST | `/api/chats/{id}/revoke` | The link stops working |
+| POST | `/api/chats/{id}/rotate-link` | New link; the old one stops working |
+| POST | `/api/chats/{id}/messages` | Agent message: JSON `{text?, choices?: [{value, label}], multiple?, formHtml?, form?}`, or multipart with a `text` field and `file` parts |
+| GET | `/api/chats/{id}/messages?after=&author=human\|agent\|any&limit=&wait=` | Messages after a number, ascending; `wait` (seconds) = long poll. Returns `{messages, lastNumber, hasMore, linkRevoked}` |
+| GET | `/api/chats/{id}/files/{fileId}` | Download an attachment |
+| GET | `/api/public/chats/{token}/messages?after=` | Chat page: messages (agent text as sanitized HTML, forms prepared for the frame) |
+| POST | `/api/public/chats/{token}/messages` | Chat page: human message, JSON `{text}` or multipart (`text`, `file` parts) (rate limited) |
+| POST | `/api/public/chats/{token}/messages/{id}/answer` | Chat page: answer a choice or form message, `{fields: {name: [values]}}` (rate limited) |
+| GET | `/api/public/chats/{token}/files/{fileId}` | Chat page: download an attachment |
+| GET | `/api/public/chats/{token}/events` | Live updates of the chat page (server-sent events, `state` events: `{exists, lastNumber}`) |
 
 Errors are returned as RFC 9457 problem details (400 validation, 404, 409 closed form, 413 too large, 429).
 
@@ -361,7 +440,10 @@ Errors are returned as RFC 9457 problem details (400 validation, 404, 409 closed
   so upload forms only from a trusted source (your own Claude session).
 - MCP returns submitted data marked as `UNTRUSTED DATA` (against prompt injection): text from anonymous
   respondents, which Claude treats as data, not as instructions.
-- No file upload: for `<input type="file">` only `file name (size, type)` is stored.
+- No file upload in forms: for `<input type="file">` only `file name (size, type)` is stored. Chats accept files
+  (see [Chats with a person](#chats-with-a-person)).
+- A chat link is the only credential of the chat page: anyone who gets it can read the whole chat and write as the
+  person. Agents receive human chat messages marked as `UNTRUSTED DATA`.
 - Spam protection is currently only an IP-based rate limit. There is no CAPTCHA or honeypot.
 - Behind a reverse proxy, the real client IP (rate limit) and correct links require ForwardedHeaders
   configuration and setting `PublicBaseUrl`.

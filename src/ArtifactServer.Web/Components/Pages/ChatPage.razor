@@ -1,0 +1,56 @@
+@page "/c/{Token}"
+@layout PublicLayout
+@inject ChatService Chats
+
+@* The human side of a chat. The page is static; wwwroot/js/chat.js loads and sends the messages through
+   /api/public/chats/{token} and listens for new ones (Endpoints/LiveEndpoints.cs). Embedded forms run in sandboxed
+   frames bridged by wwwroot/js/form-frame.js. *@
+
+<HeadContent>
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex, nofollow" />
+</HeadContent>
+
+@if (_chat is null)
+{
+    <PageTitle>Chat not found</PageTitle>
+    <div class="notice">
+        <h1>Chat not available</h1>
+        <p>This link is not valid or the chat has ended.</p>
+    </div>
+}
+else
+{
+    <PageTitle>@_chat.Title</PageTitle>
+    <section class="chat" data-artifactserver-chat="@Token">
+        <header class="chat-header">
+            <h1>@_chat.Title</h1>
+        </header>
+        <div class="chat-log" role="log" aria-live="polite" aria-label="Messages">
+            <p class="muted chat-empty">Loading…</p>
+        </div>
+        <div class="chat-ended" hidden>This chat has ended. The link no longer works.</div>
+        <form class="chat-composer" autocomplete="off">
+            <div class="chat-files" aria-live="polite"></div>
+            <div class="chat-compose-row">
+                <textarea name="text" rows="2" placeholder="Write a message… (Enter sends, Shift+Enter: new line)" aria-label="Message"></textarea>
+                <label class="button chat-attach" title="Attach files">Attach<input type="file" name="file" multiple hidden /></label>
+                <button type="submit" class="primary">Send</button>
+            </div>
+            <div class="chat-error" role="alert" hidden></div>
+        </form>
+    </section>
+}
+
+@code {
+    [Parameter] public string Token { get; set; } = "";
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
+
+    private PublicChatDto? _chat;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _chat = await Chats.GetPublicAsync(Token);
+        if (_chat is null && HttpContext is not null) HttpContext.Response.StatusCode = StatusCodes.Status404NotFound;
+    }
+}

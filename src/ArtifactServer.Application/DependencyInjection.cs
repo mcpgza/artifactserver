@@ -1,3 +1,4 @@
+using ArtifactServer.Application.Chats;
 using ArtifactServer.Application.Forms;
 using ArtifactServer.Application.Locks;
 using ArtifactServer.Application.Notifications;
@@ -18,6 +19,7 @@ public static class DependencyInjection
         services.AddScoped<TemplateService>();
         services.AddScoped<SubmissionService>();
         services.AddScoped<LockService>();
+        services.AddScoped<ChatService>();
         return services;
     }
 }

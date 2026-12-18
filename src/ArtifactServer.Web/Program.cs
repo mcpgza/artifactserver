@@ -86,7 +86,7 @@ if (invalidEmbedOrigins.Count > 0)
 if (app.Configuration.GetValue("ArtifactServer:ApplyMigrationsOnStartup", true))
 {
     await using var scope = app.Services.CreateAsyncScope();
-    await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.MigrateAsync();
+    await scope.ServiceProvider.GetRequiredService<AppDbContext>().MigrateDatabaseAsync();
 }
 
 app.UseExceptionHandler(new ExceptionHandlerOptions { ExceptionHandlingPath = "/Error", CreateScopeForErrors = true });
@@ -124,6 +124,18 @@ app.Use((ctx, next) =>
     return next(ctx);
 });
 
+// The chat page's URL carries the secret token: no referrer to linked sites, no caching, no indexing.
+app.Use((ctx, next) =>
+{
+    if (ctx.Request.Path.StartsWithSegments("/c"))
+    {
+        ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
+        ctx.Response.Headers.CacheControl = "no-store";
+        ctx.Response.Headers["X-Robots-Tag"] = "noindex, nofollow";
+    }
+    return next(ctx);
+});
+
 app.Use((ctx, next) =>
 {
     ctx.RequestServices.GetRequiredService<RequestBaseUrlTracker>().Observe(ctx.Request);
@@ -137,6 +149,7 @@ app.UseAntiforgery();
 
 app.MapStaticAssets();
 app.MapArtifactServerApi();
+app.MapChatApi();
 app.MapLiveUpdates();
 app.MapMcp("/mcp").RequireAuthorization(AuthConstants.AdminPolicy);
 app.MapPost("/logout", async (HttpContext ctx) =>

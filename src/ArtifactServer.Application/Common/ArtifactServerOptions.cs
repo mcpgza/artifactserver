@@ -7,6 +7,12 @@ public sealed class ArtifactServerOptions
     /// <summary>Absolute base URL used to build public fill-in links (e.g. https://forms.example.com). Empty = derive from the current request.</summary>
     public string? PublicBaseUrl { get; set; }
 
+    /// <summary>
+    /// Database engine for ConnectionStrings:ArtifactServer: Postgres (default) or Sqlite (e.g. "Data Source=artifactserver.db";
+    /// a relative path is resolved against the app directory). Read by the infrastructure at startup.
+    /// </summary>
+    public string DatabaseProvider { get; set; } = "Postgres";
+
     /// <summary>API keys accepted by the REST API, the MCP endpoint and the admin login.</summary>
     public List<string> ApiKeys { get; set; } = [];
 
@@ -54,6 +60,21 @@ public sealed class ArtifactServerOptions
 
     /// <summary>Longest lease a caller may request for a resource lock (acquire or renew), in seconds.</summary>
     public int LockMaxTtlSeconds { get; set; } = 86_400;
+
+    /// <summary>Longest text of one chat message (agent Markdown or human text), in characters.</summary>
+    public int MaxChatMessageLength { get; set; } = 100_000;
+
+    /// <summary>Largest file attached to a chat message, in bytes. Files are stored in the database.</summary>
+    public int MaxChatAttachmentBytes { get; set; } = 10 * 1024 * 1024;
+
+    /// <summary>Most files attached to one chat message.</summary>
+    public int MaxChatAttachmentsPerMessage { get; set; } = 5;
+
+    /// <summary>
+    /// Longest time one request for new chat messages waits (long poll), in seconds. Kept below common proxy read
+    /// timeouts; clients that want to wait longer repeat the request (the CLI does).
+    /// </summary>
+    public int ChatMaxWaitSeconds { get; set; } = 30;
 }
 
 public sealed class WebhookOptions

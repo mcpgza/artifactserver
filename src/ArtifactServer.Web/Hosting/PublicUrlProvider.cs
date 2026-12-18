@@ -21,6 +21,8 @@ public sealed class PublicUrlProvider(
 {
     public string FillUrl(string slug) => $"{BaseUrl()}/f/{Uri.EscapeDataString(slug)}";
     public string AdminFormUrl(Guid formId) => $"{BaseUrl()}/admin/forms/{formId}";
+    public string ChatUrl(string token) => $"{BaseUrl()}/c/{Uri.EscapeDataString(token)}";
+    public string AdminChatUrl(Guid chatId) => $"{BaseUrl()}/admin/chats/{chatId}";
 
     private string BaseUrl()
     {

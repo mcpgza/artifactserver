@@ -1,0 +1,212 @@
+@page "/admin/chats/{Id:guid}"
+@attribute [Authorize(Policy = AuthConstants.AdminPolicy)]
+@rendermode InteractiveServer
+@implements IDisposable
+@inject ScopedRunner Runner
+@inject LiveUpdates Live
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>@(_chat?.Title ?? "Chat")</PageTitle>
+
+@if (_notFound)
+{
+    <h1>Chat not found</h1>
+    <p class="muted">It may have been deleted elsewhere.</p>
+}
+else if (_chat is null)
+{
+    <p class="muted">Loading…</p>
+}
+else
+{
+    <div class="toolbar">
+        <h1>@_chat.Title</h1>
+        <span class="badge @(_chat.LinkRevoked ? "off" : "ok")">@(_chat.LinkRevoked ? "Link revoked" : "Link active")</span>
+    </div>
+
+    <div class="card">
+        <dl class="meta">
+            <dt>Secret link</dt>
+            <dd>
+                @if (_chat.LinkRevoked)
+                {
+                    <span class="muted">revoked</span>
+                }
+                else
+                {
+                    <a href="@_chat.Url" target="_blank" rel="noopener noreferrer">@_chat.Url</a>
+                }
+            </dd>
+            <dt>Id</dt><dd><code>@_chat.Id</code></dd>
+            <dt>Messages</dt><dd>@_chat.MessageCount</dd>
+        </dl>
+        <p class="muted">Anyone with the link can read and write this chat. Revoke it to end the chat; a new link replaces the old one.</p>
+        <div class="actions">
+            @if (!_chat.LinkRevoked)
+            {
+                <button type="button" @onclick="RevokeAsync">Revoke link</button>
+            }
+            <button type="button" @onclick="RotateAsync">New link</button>
+            <button type="button" class="danger" @onclick="DeleteAsync">Delete chat</button>
+        </div>
+        @if (_error is not null) { <p class="error">@_error</p> }
+    </div>
+
+    <div class="card">
+        <h2>Messages</h2>
+        @if (_messages.Count == 0)
+        {
+            <p class="muted">No messages yet.</p>
+        }
+        <div class="chat-admin-log">
+            @foreach (var m in _messages)
+            {
+                <article class="chat-msg chat-@m.Author">
+                    <div class="chat-meta">#@m.Number · @(m.Author == "agent" ? "Agent" : "Human") · @m.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</div>
+                    <div class="chat-bubble">
+                        @if (m.Kind == "answer")
+                        {
+                            <dl class="chat-values">
+                                @foreach (var (k, v) in m.Values ?? new Dictionary<string, string[]>())
+                                {
+                                    <dt>@k</dt><dd>@string.Join(", ", v)</dd>
+                                }
+                            </dl>
+                        }
+                        else if (m.Html is not null)
+                        {
+                            @* Sanitized by IChatMarkdownRenderer. *@
+                            <div class="chat-text md">@((MarkupString)m.Html)</div>
+                        }
+                        else if (m.Text is not null)
+                        {
+                            <div class="chat-text plain">@m.Text</div>
+                        }
+                        @if (m.Kind == "choice")
+                        {
+                            <div class="chat-choice">
+                                @foreach (var c in m.Choices ?? [])
+                                {
+                                    <span class="badge">@c.Label <code>@c.Value</code></span>
+                                }
+                                <span class="muted">@(m.Multiple ? "several allowed" : "one") · @(m.Answered == true ? "answered" : "waiting")</span>
+                            </div>
+                        }
+                        @if (m.Kind == "form")
+                        {
+                            <p class="muted">Form · @(m.Answered == true ? "answered" : "waiting")</p>
+                        }
+                        @if (m.Attachments.Count > 0)
+                        {
+                            <ul class="chat-attachments">
+                                @foreach (var a in m.Attachments)
+                                {
+                                    <li><a href="api/chats/@Id/files/@a.Id" download="@a.FileName">@a.FileName</a> <span class="muted">(@a.Size bytes)</span></li>
+                                }
+                            </ul>
+                        }
+                    </div>
+                </article>
+            }
+        </div>
+
+        <form @onsubmit="SendAsync">
+            <label for="agent-text">Send as agent (Markdown)</label>
+            <textarea id="agent-text" rows="3" @bind="_text"></textarea>
+            <button type="submit" class="primary" disabled="@_busy">Send</button>
+        </form>
+    </div>
+}
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+
+    private ChatDto? _chat;
+    private readonly List<ChatMessageDto> _messages = [];
+    private bool _notFound;
+    private string? _error;
+    private string? _text;
+    private bool _busy;
+    private IDisposable? _live;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _messages.Clear();
+        await LoadAsync();
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender) _live = Live.Subscribe(e => e.IsChatEvent && e.Id == Id, InvokeAsync, async _ => { await LoadAsync(); StateHasChanged(); });
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _chat = await Runner.Run<ChatService, ChatDto>(s => s.GetAsync(Id));
+            while (true)
+            {
+                var after = _messages.Count > 0 ? _messages[^1].Number : 0;
+                var page = await Runner.Run<ChatService, ChatMessagesDto>(s => s.ListMessagesAsync(Id, after, ChatService.MaxPageSize, forPage: true));
+                _messages.AddRange(page.Messages);
+                if (!page.HasMore) break;
+            }
+            // Answered flags of earlier questions change when their answer arrives.
+            var answered = _messages.Where(m => m.ReplyToId is not null).Select(m => m.ReplyToId!.Value).ToHashSet();
+            for (var i = 0; i < _messages.Count; i++)
+                if (_messages[i].Answered == false && answered.Contains(_messages[i].Id))
+                    _messages[i] = _messages[i] with { Answered = true };
+        }
+        catch (NotFoundException)
+        {
+            _notFound = true;
+            _chat = null;
+        }
+    }
+
+    private Task RevokeAsync() => Act(s => s.RevokeLinkAsync(Id));
+
+    private async Task RotateAsync()
+    {
+        if (!await JS.InvokeAsync<bool>("confirm", "Issue a new link? The current link stops working.")) return;
+        await Act(s => s.RotateLinkAsync(Id));
+    }
+
+    private async Task Act(Func<ChatService, Task<ChatDto>> action)
+    {
+        _error = null;
+        try { _chat = await Runner.Run(action); }
+        catch (NotFoundException) { _notFound = true; }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (!await JS.InvokeAsync<bool>("confirm", $"Delete the chat \"{_chat!.Title}\" with all its messages and files? This cannot be undone.")) return;
+        await Runner.Run<ChatService>(s => s.DeleteAsync(Id));
+        Nav.NavigateTo("admin/chats");
+    }
+
+    private async Task SendAsync()
+    {
+        _error = null;
+        _busy = true;
+        try
+        {
+            await Runner.Run<ChatService, ChatMessageDto>(s => s.SendAsync(Id, new SendChatMessageRequest(_text)));
+            _text = null;
+            await LoadAsync();
+        }
+        catch (ValidationException ex)
+        {
+            _error = string.Join(" ", ex.Errors.SelectMany(e => e.Value));
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose() => _live?.Dispose();
+}

@@ -10,13 +10,19 @@ public enum ChangeKind
     /// <summary>A template was created, got a new version or metadata, or its instance list changed.</summary>
     TemplateUpdated,
     TemplateDeleted,
+    /// <summary>A chat was created or its title or link changed.</summary>
+    ChatUpdated,
+    ChatDeleted,
+    /// <summary>A message was added to the chat (<see cref="ChangeEvent.Id"/> is the chat id).</summary>
+    ChatMessagesChanged,
 }
 
-/// <summary>A committed change. <see cref="Id"/> is the form id or the template id, depending on <see cref="Kind"/>.</summary>
+/// <summary>A committed change. <see cref="Id"/> is the form, template or chat id, depending on <see cref="Kind"/>.</summary>
 public sealed record ChangeEvent(ChangeKind Kind, Guid Id)
 {
     public bool IsFormEvent => Kind is ChangeKind.FormUpdated or ChangeKind.FormDeleted or ChangeKind.SubmissionsChanged;
     public bool IsTemplateEvent => Kind is ChangeKind.TemplateUpdated or ChangeKind.TemplateDeleted;
+    public bool IsChatEvent => Kind is ChangeKind.ChatUpdated or ChangeKind.ChatDeleted or ChangeKind.ChatMessagesChanged;
 }
 
 /// <summary>Announces committed changes so open views can refresh. Called after SaveChanges; must not block or throw.</summary>

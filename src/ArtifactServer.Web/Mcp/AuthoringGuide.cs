@@ -76,6 +76,13 @@ and exposes the submissions through this MCP server and the REST API.
   upgrade_form; upgrade_form can also change only the values. A form created from a template cannot get new HTML
   through update_form; use detach_form first if it should diverge from the template.
 
+## Forms in chat messages
+- send_chat_message with formHtml (or form = a hosted form's id or slug) shows the form inside a chat message, in
+  the same sandbox with the same bridge. The submission becomes the person's answer in the chat (kind "answer",
+  values = field name to values) instead of a form submission, and each form message takes one answer.
+- Keep chat forms short and self-contained: the frame grows with the content, window.ArtifactServer.latest is null
+  and window.ArtifactServer.params is {}.
+
 ## Limits
 - Max HTML size: {MaxHtml} characters. Max submission body: {MaxBody} bytes. Max {MaxFields} field names per submission.
 - Public submissions are rate limited to {PerMinute} per minute per client IP.
